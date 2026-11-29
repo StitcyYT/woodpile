@@ -1843,6 +1843,12 @@ static void epush_rax(CodeGenerator* cg) { e1(cg,0x50); }
 static void epop_rcx(CodeGenerator* cg)  { e1(cg,0x59); }
 static void epush_rcx(CodeGenerator* cg) { e1(cg,0x51); }
 static void epop_rax(CodeGenerator* cg)  { e1(cg,0x58); }
+/* Pop into a SysV register number (RAX=0, RDI=7, R8=8, R9=9). */
+static void epop_reg(CodeGenerator* cg, int reg) {
+    if(reg == 0) { epop_rax(cg); return; }
+    if(reg >= 8) { e1(cg,0x41); e1(cg,0x58 + (reg & 7)); return; }
+    e1(cg,0x58 + reg);
+}
 static void estore_rax_rip(CodeGenerator* cg, int gi) { e1(cg,0x48);e1(cg,0x89);emm(cg,0,0,5);fixup_data(cg,gi,0); }
 static void epop_rbp(CodeGenerator* cg)  { e1(cg,0x5D); }
 static void emov_rbp_rsp(CodeGenerator* cg) { e1(cg,0x48);e1(cg,0x89);e1(cg,0xE5); }
@@ -2667,6 +2673,23 @@ static void emit_hex(CodeGenerator* cg, char* hex) {
     }
 }
 
+/* Evaluate every argument before loading any argument register.  Nested
+ * calls in later arguments (for example white()) clobber the registers that
+ * earlier arguments were staged in, so every value is first pushed here.
+ * Returns the number of stack arguments that must be released after call. */
+static int gen_call_args(CodeGenerator* cg, ASTNode* n) {
+    static const int param_regs[] = {-1, 7, 6, 2, 1, 8, 9};
+    int count = n->cc;
+    if(count > MAX_PARAMS) count = MAX_PARAMS;
+    for(int i = count - 1; i >= 0; i--) {
+        CodeGenerator_genExpr(cg, n->c[i]);
+        epush_rax(cg);
+    }
+    if(count > 0) epop_rax(cg);
+    for(int i = 1; i < count && i < 7; i++) epop_reg(cg, param_regs[i]);
+    return count > 7 ? count - 7 : 0;
+}
+
 static void gen_fcall(CodeGenerator* cg, ASTNode* n) {
     int fi = -1;
     if(cg->cur_func[0]) {
@@ -2693,18 +2716,9 @@ static void gen_fcall(CodeGenerator* cg, ASTNode* n) {
     }
     if(fi < 0) { error_at(cg->ec, n->line, n->col, "unknown", "'%s' was not declared in this scope", n->sv); return; }
     if(cg->funcs[fi].asm_bytes) {
-        int param_regs[] = {-1, 7, 6, 2, 1, 8, 9};
-        if(n->cc > 1) {
-            CodeGenerator_genExpr(cg, n->c[0]); epush_rax(cg);
-            for(int i=1;i<n->cc && i<7;i++) {
-                CodeGenerator_genExpr(cg, n->c[i]);
-                emov_reg_rax(cg, param_regs[i]);
-            }
-            epop_rax(cg);
-        } else if(n->cc > 0) {
-            CodeGenerator_genExpr(cg, n->c[0]);
-        }
+        int stack_args = gen_call_args(cg, n);
         emit_hex(cg, cg->funcs[fi].asm_bytes);
+        if(stack_args) eadd_rsp_imm8(cg, stack_args * 8);
         return;
     }
     check_args(cg, n, fi);
@@ -2726,20 +2740,11 @@ static void gen_fcall(CodeGenerator* cg, ASTNode* n) {
         else eadd_rsp_i32(cg, asz);
         return;
     }
-    int param_regs[] = {-1, 7, 6, 2, 1, 8, 9};
-    if(n->cc > 1) {
-        CodeGenerator_genExpr(cg, n->c[0]); epush_rax(cg);
-        for(int i=1;i<n->cc && i<7;i++) {
-            CodeGenerator_genExpr(cg, n->c[i]);
-            emov_reg_rax(cg, param_regs[i]);
-        }
-        epop_rax(cg);
-    } else if(n->cc > 0) {
-        CodeGenerator_genExpr(cg, n->c[0]);
-    }
+    int stack_args = gen_call_args(cg, n);
     int lbl = cg->funcs[fi].func_label;
     if(lbl<0) { error(cg->ec, "function '%s' has no label", n->sv); return; }
     ecall(cg, lbl);
+    if(stack_args) eadd_rsp_imm8(cg, stack_args * 8);
 }
 static void gen_mcall(CodeGenerator* cg, ASTNode* n) {
     char* colon = strchr(n->sv, ':');
@@ -2771,20 +2776,11 @@ static void gen_mcall(CodeGenerator* cg, ASTNode* n) {
         else eadd_rsp_i32(cg, asz);
         return;
     }
-    int param_regs[] = {-1, 7, 6, 2, 1, 8, 9};
-    if(n->cc > 1) {
-        CodeGenerator_genExpr(cg, n->c[0]); epush_rax(cg);
-        for(int i=1;i<n->cc && i<7;i++) {
-            CodeGenerator_genExpr(cg, n->c[i]);
-            emov_reg_rax(cg, param_regs[i]);
-        }
-        epop_rax(cg);
-    } else if(n->cc > 0) {
-        CodeGenerator_genExpr(cg, n->c[0]);
-    }
+    int stack_args = gen_call_args(cg, n);
     int lbl = cg->funcs[fi].func_label;
-    if(lbl<0) { error(cg->ec, "function '%s' has no label", n->sv); return; }
+    if(lbl<0) { error(cg->ec, "function '%s' has no label", funcname); return; }
     ecall(cg, lbl);
+    if(stack_args) eadd_rsp_imm8(cg, stack_args * 8);
 }
 static void gen_array_access(CodeGenerator* cg, ASTNode* n) {
     int vi = cg_find_var(cg, n->sv);
@@ -3220,8 +3216,13 @@ void CodeGenerator_genFunc(CodeGenerator* cg, ASTNode* n) {
         if(p->sv2) { stype = find_struct_type(p->sv2); if(stype<0) { error(cg->ec, "unknown struct type '%s'", p->sv2); return; } }
         int vi = cg_add_var(cg, p->sv, p->mod, p->ts, 0, stype, p->ptr, p->usign);
         int sz = cg->vars[vi].size;
-        int reg = param_regs[i < 7 ? i : 0];
-        emov_rbp_reg(cg, cg->vars[vi].offset, sz, reg);
+        if(i < 7) {
+            emov_rbp_reg(cg, cg->vars[vi].offset, sz, param_regs[i]);
+        } else {
+            /// Eighth and later parameters arrive on the stack at [rbp+16].
+            emov_rax_rbp(cg, 16 + (i - 7) * 8, sz, 0);
+            emov_rbp_rax(cg, cg->vars[vi].offset, sz);
+        }
     }
         if(!strcmp(name, "main") && !freestanding) {
         int has_none = 0;

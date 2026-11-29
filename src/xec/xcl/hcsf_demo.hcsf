@@ -1,17 +1,158 @@
-/// Small XEC that exercises the XCL x8 communication layer: window drawing,
-/// live CUR cursor, mouse input and partial redraw.
+/// Small XEC that exercises the XCL x8 communication layer: a rotating
+/// wireframe cube inside a real window, live CUR cursor, mouse input and
+/// partial client redraw.
 
-include "x8win"
-include "x8cur"
+include "x8shell"
+
+/// Raw scratch for the cube.  Keep it above the five icon cursor records
+/// (0x700000 + 5*0x20000) and below the session state at 0x7F0000.
+define X8DEMO_VERTS 0x7C0000
+define X8DEMO_POINTS 0x7C0200
+
+namespace x8demo {
+    /// 16-step fixed-point sine/cosine table.  XCL has no libm, and a table
+    /// keeps the cube rotation exact and cheap.  Values are scaled by 256.
+    int fn sin8(*args: int i) {
+        i = i & 15;
+        if(i == 0) ret 0;
+        if(i == 1) ret 98;
+        if(i == 2) ret 181;
+        if(i == 3) ret 236;
+        if(i == 4) ret 256;
+        if(i == 5) ret 236;
+        if(i == 6) ret 181;
+        if(i == 7) ret 98;
+        if(i == 8) ret 0;
+        if(i == 9) ret 0 - 98;
+        if(i == 10) ret 0 - 181;
+        if(i == 11) ret 0 - 236;
+        if(i == 12) ret 0 - 256;
+        if(i == 13) ret 0 - 236;
+        if(i == 14) ret 0 - 181;
+        ret 0 - 98;
+    }
+
+    int fn cos8(*args: int i) {
+        i = i & 15;
+        if(i == 0) ret 256;
+        if(i == 1) ret 236;
+        if(i == 2) ret 181;
+        if(i == 3) ret 98;
+        if(i == 4) ret 0;
+        if(i == 5) ret 0 - 98;
+        if(i == 6) ret 0 - 181;
+        if(i == 7) ret 0 - 236;
+        if(i == 8) ret 0 - 256;
+        if(i == 9) ret 0 - 236;
+        if(i == 10) ret 0 - 181;
+        if(i == 11) ret 0 - 98;
+        if(i == 12) ret 0;
+        if(i == 13) ret 98;
+        if(i == 14) ret 181;
+        ret 236;
+    }
+
+    void fn set_vertex(*args: int i, int x, int y, int z) {
+        int var p = X8DEMO_VERTS + i * 24;
+        sys:pokeq(p, x);
+        sys:pokeq(p + 8, y);
+        sys:pokeq(p + 16, z);
+    }
+
+    void fn init_vertices(*args: none) {
+        set_vertex(0, 0 - 1, 0 - 1, 0 - 1);
+        set_vertex(1, 1, 0 - 1, 0 - 1);
+        set_vertex(2, 1, 1, 0 - 1);
+        set_vertex(3, 0 - 1, 1, 0 - 1);
+        set_vertex(4, 0 - 1, 0 - 1, 1);
+        set_vertex(5, 1, 0 - 1, 1);
+        set_vertex(6, 1, 1, 1);
+        set_vertex(7, 0 - 1, 1, 1);
+    }
+
+    void fn project(*args: int yaw, int pitch, int ox, int oy, int unit) {
+        int var cy = cos8(yaw);
+        int var sy = sin8(yaw);
+        int var cx = cos8(pitch);
+        int var sx = sin8(pitch);
+        int var i = 0;
+        while(i < 8) {
+            int var p = X8DEMO_VERTS + i * 24;
+            int var x = sys:peekq(p);
+            int var y = sys:peekq(p + 8);
+            int var z = sys:peekq(p + 16);
+            int var x1 = (x * cy - z * sy) / 256;
+            int var z1 = (x * sy + z * cy) / 256;
+            int var y2 = (y * cx - z1 * sx) / 256;
+            int var z2 = (y * sx + z1 * cx) / 256;
+            int var persp = 512 / (z2 + 4);
+            int var sp = X8DEMO_POINTS + i * 16;
+            sys:pokeq(sp, ox + (x1 * unit * persp) / 128);
+            sys:pokeq(sp + 8, oy + (y2 * unit * persp) / 128);
+            i++;
+        }
+    }
+
+    void fn edge(*args: int a, int b, int color) {
+        int var pa = X8DEMO_POINTS + a * 16;
+        int var pb = X8DEMO_POINTS + b * 16;
+        x8:line(sys:peekq(pa), sys:peekq(pa + 8),
+                sys:peekq(pb), sys:peekq(pb + 8), color);
+    }
+
+    void fn dot(*args: int i, int color) {
+        int var p = X8DEMO_POINTS + i * 16;
+        int var px = sys:peekq(p);
+        int var py = sys:peekq(p + 8);
+        x8:fill(px - 2, py - 2, 5, 5, color);
+    }
+
+    void fn draw(*args: int cx, int cy, int cw, int ch, int yaw, int pitch) {
+        int var ox = cx + cw / 2;
+        int var oy = cy + ch / 2;
+        int var unit = ch / 4;
+        project(yaw, pitch, ox, oy, unit);
+
+        int var back = x8:color(10, 58, 96);
+        int var front = x8:color(0, 0, 160);
+        int var side = x8win:cyan();
+
+        edge(0, 1, back);
+        edge(1, 2, back);
+        edge(2, 3, back);
+        edge(3, 0, back);
+
+        edge(4, 5, front);
+        edge(5, 6, front);
+        edge(6, 7, front);
+        edge(7, 4, front);
+
+        edge(0, 4, side);
+        edge(1, 5, side);
+        edge(2, 6, side);
+        edge(3, 7, side);
+
+        int var i = 0;
+        while(i < 8) {
+            dot(i, front);
+            i++;
+        }
+    }
+}
 
 int fn main(*args: none) {
     sys:serial_puts("x8cl: demo start\n");
     sys:gfx_enter();
 
+    x8win:desktop_fill();
+    x8win:status_bar(sys:gfx_height() - 28, 28,
+                     "XCL 3D demo  -  drag the title bar  -  Esc to exit");
+
     int var id = x8win:alloc();
-    x8win:init(id, 60, 60, 460, 260, "XCL x8", "File  Help",
+    x8win:init(id, 60, 60, 460, 260, "XCL 3D Cube", "File  Help",
                X8_WF_CLOSE | X8_WF_MENU);
     x8win:draw(id, 1);
+    x8demo:init_vertices();
 
     int var cur = X8C_BASE;
     if(x8cur:load(cur, "sys32/lib/cursors/Normal.cur") != 0)
@@ -21,10 +162,34 @@ int fn main(*args: none) {
     int var my = 0;
     int var buttons = 0;
     int var key = 0;
+    int var cx = 0;
+    int var cy = 0;
+    int var cw = 0;
+    int var ch = 0;
+    int var hit = 0;
+    int var drag = 0;
+    int var now = 0;
     while(1) {
         x8:mouse(&mx, &my, &buttons);
         key = x8:key();
         if(key == X8_KEY_ESC) break;
+
+        hit = x8win:hit(id, mx, my);
+        drag = x8win:drag(id, mx, my, buttons, hit);
+        if(drag == 1) {
+            x8win:desktop_background();
+            x8win:draw(id, 1);
+        }
+
+        x8win:client(id, &cx, &cy, &cw, &ch);
+        if(cw > 0 && ch > 0) {
+            x8:fill(cx, cy, cw, ch, x8win:white());
+            x8:text(cx + 8, cy + 8, "XCL wireframe cube",
+                    x8win:black(), x8win:white());
+            now = sys:ticks();
+            x8demo:draw(cx, cy, cw, ch, now / 90, now / 150);
+        }
+
         x8cur:animate(cur, sys:ticks());
         x8cur:draw(cur, mx, my);
         x8:sleep(10);
