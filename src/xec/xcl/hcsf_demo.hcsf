@@ -1,0 +1,36 @@
+/// Small XEC that exercises the XCL x8 communication layer: window drawing,
+/// live CUR cursor, mouse input and partial redraw.
+
+include "x8win"
+include "x8cur"
+
+int fn main(*args: none) {
+    sys:serial_puts("x8cl: demo start\n");
+    sys:gfx_enter();
+
+    int var id = x8win:alloc();
+    x8win:init(id, 60, 60, 460, 260, "XCL x8", "File  Help",
+               X8_WF_CLOSE | X8_WF_MENU);
+    x8win:draw(id, 1);
+
+    int var cur = X8C_BASE;
+    if(x8cur:load(cur, "sys32/lib/cursors/Normal.cur") != 0)
+        sys:serial_puts("x8cl: demo cursor failed\n");
+
+    int var mx = 0;
+    int var my = 0;
+    int var buttons = 0;
+    int var key = 0;
+    while(1) {
+        x8:mouse(&mx, &my, &buttons);
+        key = x8:key();
+        if(key == X8_KEY_ESC) break;
+        x8cur:animate(cur, sys:ticks());
+        x8cur:draw(cur, mx, my);
+        x8:sleep(10);
+    }
+
+    x8cur:hide();
+    sys:gfx_leave();
+    ret 0;
+}

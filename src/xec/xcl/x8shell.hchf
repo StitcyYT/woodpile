@@ -1,0 +1,20 @@
+/// HCSF/XCL port of x8_shell.h - Program Manager declarations.
+
+define X8_ICON_SNAKE 0
+define X8_ICON_PONG 1
+define X8_ICON_PAINT 2
+define X8_ICON_NOTE 3
+define X8_ICON_TERM 4
+define X8_ICON_COUNT 5
+
+define X8_SHELL_SHARED_ADDR 0x7F0000
+define X8_SHELL_SHARED_MAGIC 0x58385348
+
+namespace x8shell {
+    void fn init(*args: none);
+    void fn publish(*args: int id, int hover, int menu_open);
+    void fn layout(*args: int id, undefined long icons);
+    void fn layout_icons(*args: int id, undefined long icons);
+    void fn draw(*args: int hover, int menu_open);
+    void fn draw_icon(*args: int kind, undefined long rect, int hover);
+}

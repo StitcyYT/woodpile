@@ -1,0 +1,9 @@
+/// XEC entry point for the HCSF/XCL port of X8.
+
+include "x8sess"
+
+int fn main(*args: none) {
+    sys:serial_puts("x8cl: session start\n");
+    x8sess:run();
+    ret 0;
+}

@@ -5,6 +5,12 @@
 #define MAX_SEG 220
 #define CELL    16
 
+/* The PIT counter is milliseconds.  Poll keys often enough to feel instant,
+ * but only advance the snake every TICK_MS so it does not sprint across the
+ * board between two frames. */
+#define SNAKE_TICK_MS 160
+#define SNAKE_POLL_MS 20
+
 static x8_cursor_t cursor;
 static x8_window_t win;
 static x8_drag_t win_drag;
@@ -234,6 +240,7 @@ int xec_entry(const xec_args_t *args) {
             if (key == 'r' || key == 'R') {
                 x8_cursor_hide();
                 reset_game();
+                last_tick = time_ticks();
                 continue;
             }
             if (game_over) continue;
@@ -247,7 +254,7 @@ int xec_entry(const xec_args_t *args) {
         }
 
         uint64_t now = time_ticks();
-        if (!game_over && now - last_tick >= 9) {
+        if (!game_over && now - last_tick >= SNAKE_TICK_MS) {
             /* Remember what the tick is about to change. */
             int prev_tail_x = seg_x[seg_len - 1];
             int prev_tail_y = seg_y[seg_len - 1];
@@ -278,7 +285,7 @@ int xec_entry(const xec_args_t *args) {
 
         x8_cursor_animate(&cursor, now);
         x8_cursor_draw(&cursor, mx, my);
-        x8_sleep(4);
+        x8_sleep(SNAKE_POLL_MS);
     }
 
 done:

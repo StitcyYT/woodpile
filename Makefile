@@ -49,6 +49,13 @@ X8_LIB_OBJS = $(BUILD)/x8.o $(BUILD)/x8_winapi.o $(BUILD)/x8_cursor.o \
               $(BUILD)/x8_shell.o
 X8_CURSORS = $(wildcard assets/cursors/*)
 X8_ICONS = $(wildcard assets/icons/*.ico)
+
+# ---- HCSF/XCL: the X8 communication library compiled to XEC1 ----
+XCLC = $(BUILD)/xclc
+XCL_SRC = $(SRC)/xec/xcl
+XCL_ALL = $(wildcard $(XCL_SRC)/*.hcsf $(XCL_SRC)/*.hchf)
+XCL_XECS = $(BUILD)/x8cl.xec $(BUILD)/x8demo.xec
+
 WPRELOAD_PNG = assets/wpreload.png
 WPRELOAD_RAW = $(BUILD)/wpreload.raw
 
@@ -220,6 +227,20 @@ $(eval $(call X8_XEC_RULE,$(BUILD)/progs/paint.xec,$(X8_SRC)/progs/paint.c,0x9A0
 $(eval $(call X8_XEC_RULE,$(BUILD)/progs/notepad.xec,$(X8_SRC)/progs/notepad.c,0x9B0000,notepad))
 $(eval $(call X8_XEC_RULE,$(BUILD)/progs/term.xec,$(X8_SRC)/progs/term.c,0x1500000,term))
 
+# ---- HCSF/XCL XECs ----
+# The compiler is built from the user's own xclc.c; --xec emits a 28-byte
+# XEC1 header followed by flat raw x86-64 code with no relocations.
+$(XCLC): tools/xclc.c
+	$(CC) -O2 -std=gnu11 -o $@ $< -lm
+
+define XCL_XEC_RULE
+$(1): $(2) $(XCL_ALL) $(XCLC)
+	$(XCLC) --xec -T $(3) -f $(2) -o $(1)
+endef
+
+$(eval $(call XCL_XEC_RULE,$(BUILD)/x8cl.xec,$(XCL_SRC)/hcsf_session.hcsf,0x1600000))
+$(eval $(call XCL_XEC_RULE,$(BUILD)/x8demo.xec,$(XCL_SRC)/hcsf_demo.hcsf,0x1700000))
+
 # ---- PLAY3 media: keep every container playable via raw conversion ----
 $(MEDIA): tools/rplay_prep.py
 	python3 tools/rplay_prep.py $(RPLAY_SRC) $@
@@ -229,14 +250,15 @@ $(WPRELOAD_RAW): $(WPRELOAD_PNG) tools/png_to_raw.py
 	python3 tools/png_to_raw.py $< $@
 
 # ---- initramfs staging ----
-$(INITRD): $(XECS) $(X8_XECS) $(MEDIA) $(WPRELOAD_RAW) $(WPRELOAD_PNG) assets/cursors assets/icons
+$(INITRD): $(XECS) $(X8_XECS) $(XCL_XECS) $(MEDIA) $(WPRELOAD_RAW) $(WPRELOAD_PNG) assets/cursors assets/icons
 	rm -rf $@
 	mkdir -p $@
 	cp -a initramfs/. $@/
 	rm -f $@/sys32/boot16.co $@/sys32/run64.co $@/sys32/att.co \
 	      $@/users/nuser.so $@/boot/floader.conf
 	rm -rf $@/boot $@/users/nuser $@/assets
-	mkdir -p $@/sys32/bin $@/sys32/lib/cursors $@/media $@/games $@/progs $@/assets
+	mkdir -p $@/sys32/bin $@/sys32/lib/cursors $@/sys32/lib/xcl \
+	         $@/media $@/games $@/progs $@/assets
 	cp -a $(MEDIA)/. $@/media/
 	cp $(WPRELOAD_PNG) $@/assets/
 	cp $(WPRELOAD_RAW) $@/assets/
@@ -245,6 +267,8 @@ $(INITRD): $(XECS) $(X8_XECS) $(MEDIA) $(WPRELOAD_RAW) $(WPRELOAD_PNG) assets/cu
 	cp $(X8_ICONS) $@/sys32/icons/
 	cp $(XECS) $@/sys32/bin/
 	cp $(BUILD)/x8.xec $@/sys32/bin/
+	cp $(XCL_XECS) $@/sys32/bin/
+	cp $(XCL_ALL) $@/sys32/lib/xcl/
 	cp $(X8_GAMES) $@/games/
 	cp $(X8_PROGS) $@/progs/
 
@@ -294,7 +318,7 @@ run-bg: $(BUILD)/os.img
 
 clean:
 	rm -f $(BUILD)/*.bin $(BUILD)/*.o $(BUILD)/*.co $(BUILD)/*.elf $(BUILD)/*.xec
-	rm -f $(BUILD)/*.iso
+	rm -f $(BUILD)/*.iso $(BUILD)/xclc
 	rm -rf $(BUILD)/games $(BUILD)/progs $(BUILD)/iso-stage
 	rm -rf $(INITRD) $(MEDIA)
 

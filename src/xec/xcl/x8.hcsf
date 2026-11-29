@@ -1,0 +1,197 @@
+/// HCSF/XCL port of x8.c: drawing, text, keyboard and mouse helpers.
+/// All rendering goes through the Woodpile graphics ABI wrappers in sys.
+
+include "sys"
+
+namespace x8 {
+    int fn color(*args: int r, int g, int b) {
+        ret sys:gfx_rgb(r, g, b);
+    }
+
+    void fn fill(*args: int x, int y, int w, int h, int color) {
+        sys:gfx_rect(x, y, w, h, color);
+    }
+
+    void fn border(*args: int x, int y, int w, int h, int color) {
+        if(w <= 0 || h <= 0) ret;
+        fill(x, y, w, 1, color);
+        fill(x, y + h - 1, w, 1, color);
+        fill(x, y, 1, h, color);
+        fill(x + w - 1, y, 1, h, color);
+    }
+
+    void fn hline(*args: int x, int y, int w, int color) {
+        fill(x, y, w, 1, color);
+    }
+
+    void fn vline(*args: int x, int y, int h, int color) {
+        fill(x, y, 1, h, color);
+    }
+
+    void fn line(*args: int x0, int y0, int x1, int y1, int color) {
+        int var dx = 0;
+        int var dy = 0;
+        int var sx = 1;
+        int var sy = 1;
+        if(x1 > x0) { dx = x1 - x0; } else { dx = x0 - x1; }
+        if(y1 > y0) { dy = y1 - y0; } else { dy = y0 - y1; }
+        if(x0 > x1) sx = 0 - 1;
+        if(y0 > y1) sy = 0 - 1;
+        int var err = dx - dy;
+        while(1) {
+            sys:gfx_pixel(x0, y0, color);
+            if(x0 == x1 && y0 == y1) ret;
+            int var e2 = err * 2;
+            if(e2 > 0 - dy) { err = err - dy; x0 = x0 + sx; }
+            if(e2 < dx) { err = err + dx; y0 = y0 + sy; }
+        }
+    }
+
+    int fn strlen(*args: char* s) {
+        int var n = 0;
+        while(s[n] != 0) n++;
+        ret n;
+    }
+
+    int fn text_width(*args: char* s) {
+        ret strlen(s) * 8;
+    }
+
+    void fn text(*args: int x, int y, char* s, int fg, int bg) {
+        sys:gfx_text(x, y, s, fg, bg);
+    }
+
+    void fn text_center(*args: int x, int y, int w, char* s, int fg, int bg) {
+        int var tw = text_width(s);
+        int var tx = x + (w - tw) / 2;
+        if(tx < x) tx = x;
+        sys:gfx_text(tx, y, s, fg, bg);
+    }
+
+    void fn mouse(*args: undefined long px, undefined long py, undefined long pb) {
+        sys:mouse_state(px, py, pb);
+    }
+
+    int fn ascii(*args: int sc) {
+        if(sc == 2) ret '1';
+        if(sc == 3) ret '2';
+        if(sc == 4) ret '3';
+        if(sc == 5) ret '4';
+        if(sc == 6) ret '5';
+        if(sc == 7) ret '6';
+        if(sc == 8) ret '7';
+        if(sc == 9) ret '8';
+        if(sc == 10) ret '9';
+        if(sc == 11) ret '0';
+        if(sc == 12) ret '-';
+        if(sc == 13) ret '=';
+        if(sc == 14) ret 8;
+        if(sc == 15) ret 9;
+        if(sc == 16) ret 'q';
+        if(sc == 17) ret 'w';
+        if(sc == 18) ret 'e';
+        if(sc == 19) ret 'r';
+        if(sc == 20) ret 't';
+        if(sc == 21) ret 'y';
+        if(sc == 22) ret 'u';
+        if(sc == 23) ret 'i';
+        if(sc == 24) ret 'o';
+        if(sc == 25) ret 'p';
+        if(sc == 26) ret '[';
+        if(sc == 27) ret ']';
+        if(sc == 28) ret 10;
+        if(sc == 30) ret 'a';
+        if(sc == 31) ret 's';
+        if(sc == 32) ret 'd';
+        if(sc == 33) ret 'f';
+        if(sc == 34) ret 'g';
+        if(sc == 35) ret 'h';
+        if(sc == 36) ret 'j';
+        if(sc == 37) ret 'k';
+        if(sc == 38) ret 'l';
+        if(sc == 39) ret ';';
+        if(sc == 40) ret '\'';
+        if(sc == 43) ret '\\';
+        if(sc == 44) ret 'z';
+        if(sc == 45) ret 'x';
+        if(sc == 46) ret 'c';
+        if(sc == 47) ret 'v';
+        if(sc == 48) ret 'b';
+        if(sc == 49) ret 'n';
+        if(sc == 50) ret 'm';
+        if(sc == 51) ret ',';
+        if(sc == 52) ret '.';
+        if(sc == 53) ret '/';
+        if(sc == 57) ret ' ';
+        ret 0;
+    }
+
+    int fn apply_shift(*args: int c, int shift) {
+        if(shift == 0) ret c;
+        if(c >= 'a' && c <= 'z') ret c - 32;
+        if(c == '1') ret '!';
+        if(c == '2') ret '@';
+        if(c == '3') ret '#';
+        if(c == '4') ret '$';
+        if(c == '5') ret '%';
+        if(c == '6') ret '^';
+        if(c == '7') ret '&';
+        if(c == '8') ret '*';
+        if(c == '9') ret '(';
+        if(c == '0') ret ')';
+        if(c == '-') ret '_';
+        if(c == '=') ret '+';
+        if(c == '[') ret '{';
+        if(c == ']') ret '}';
+        if(c == '\\') ret '|';
+        if(c == ';') ret ':';
+        if(c == '\'') ret '"';
+        if(c == ',') ret '<';
+        if(c == '.') ret '>';
+        if(c == '/') ret '?';
+        ret c;
+    }
+
+    int fn key(*args: none) {
+        int var ev = sys:kbd_scancode();
+        if(ev < 0) ret -1;
+        if(ev & 256) ret -1;
+        int var sc = ev & 127;
+        int var shift = 0;
+        int var ctrl = 0;
+        if(ev & 512) shift = 1;
+        if(ev & 1024) ctrl = 1;
+        if(ctrl && sc == 31) ret X8_KEY_CTRL_S;
+        if(sc == 42 || sc == 54 || sc == 29) ret -1;
+        if(sc == 1) ret X8_KEY_ESC;
+        if(sc == 14) ret X8_KEY_BACK;
+        if(sc == 28) ret X8_KEY_ENTER;
+        if(sc == 72) ret X8_KEY_UP;
+        if(sc == 80) ret X8_KEY_DOWN;
+        if(sc == 75) ret X8_KEY_LEFT;
+        if(sc == 77) ret X8_KEY_RIGHT;
+        if(sc >= 128) ret -1;
+        int var c = ascii(sc);
+        if(c == 0) ret -1;
+        ret apply_shift(c, shift);
+    }
+
+    void fn flush_keys(*args: none) {
+        while(sys:kbd_scancode() >= 0) { }
+    }
+
+    void fn sleep(*args: int ms) {
+        sys:sleep(ms);
+    }
+
+    int fn inside(*args: int x, int y, int rx, int ry, int rw, int rh) {
+        if(x >= rx && x < rx + rw && y >= ry && y < ry + rh) ret 1;
+        ret 0;
+    }
+
+    void fn swap(*args: undefined long a, undefined long b) {
+        int var t = sys:peekq(a);
+        sys:pokeq(a, sys:peekq(b));
+        sys:pokeq(b, t);
+    }
+}

@@ -1,0 +1,7 @@
+/// HCSF/XCL port of x8_session.h - desktop session declarations.
+
+namespace x8sess {
+    int fn app_path(*args: int kind);
+    void fn launch(*args: int path, int mx, int my);
+    void fn run(*args: none);
+}

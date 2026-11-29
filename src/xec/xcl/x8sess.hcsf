@@ -1,0 +1,229 @@
+/// HCSF/XCL port of x8_session.c.
+///
+/// This is the small glue layer around the XCL x8 library: it owns the five
+/// faithful cursors, the Program Manager window, hit testing, lightweight
+/// drag outlines and child-app launching through the Woodpile XEC ABI.
+
+include "x8shell"
+
+define X8SESS_STATE 0x7F1000
+define X8SESS_ACTIVE 0x7F1000
+define X8SESS_MX 0x7F1008
+define X8SESS_MY 0x7F1010
+define X8SESS_BUTTONS 0x7F1018
+define X8SESS_HOVER 0x7F1020
+define X8SESS_SHOWN 0x7F1028
+define X8SESS_MENU 0x7F1030
+define X8SESS_LAST_BUTTONS 0x7F1038
+define X8SESS_FULL 0x7F1040
+define X8SESS_DRAG 0x7F1048
+define X8SESS_WINHIT 0x7F1050
+define X8SESS_KEY 0x7F1058
+define X8SESS_POPUP 0x7F1060
+define X8SESS_ARGS 0x7F2000
+
+define X8SESS_CUR_NORMAL 0x620000
+define X8SESS_CUR_HAND 0x640000
+define X8SESS_CUR_MOVE 0x660000
+define X8SESS_CUR_HELP 0x680000
+define X8SESS_CUR_BUSY 0x6A0000
+
+define X8SESS_APP0 "games/snake.xec"
+define X8SESS_APP1 "games/pong.xec"
+define X8SESS_APP2 "progs/paint.xec"
+define X8SESS_APP3 "progs/notepad.xec"
+define X8SESS_APP4 "progs/term.xec"
+
+namespace x8sess {
+    int fn app_path(*args: int kind) {
+        if(kind == 0) ret X8SESS_APP0;
+        if(kind == 1) ret X8SESS_APP1;
+        if(kind == 2) ret X8SESS_APP2;
+        if(kind == 3) ret X8SESS_APP3;
+        ret X8SESS_APP4;
+    }
+
+    void fn args_init(*args: none) {
+        int var a = X8SESS_ARGS;
+        int var i = 0;
+        sys:pokeq(a, 1);
+        sys:pokeq(a + 4, 0);
+        while(i < 16) {
+            sys:pokeq(a + 8 + i * 8, 0);
+            i++;
+        }
+        sys:pokeq(a + 8, "x8");
+        sys:pokeq(a + 136, "");
+    }
+
+    void fn use_cursor(*args: int cur) {
+        if(cur == 0) ret;
+        if(sys:peekq(X8SESS_ACTIVE) == cur) ret;
+        sys:pokeq(X8SESS_ACTIVE, cur);
+        x8cur:reset(cur);
+    }
+
+    void fn launch(*args: int path, int mx, int my) {
+        x8cur:hide();
+        use_cursor(X8SESS_CUR_BUSY);
+        x8cur:draw(X8SESS_CUR_BUSY, mx, my);
+        x8:sleep(80);
+        x8cur:hide();
+
+        args_init();
+        sys:xec_run(path, X8SESS_ARGS);
+
+        /// The child may consume an Esc to exit; drop any leftover
+        /// press/release so it cannot close the parent session.
+        x8:flush_keys();
+    }
+
+    void fn run(*args: none) {
+        int var mx = 0;
+        int var my = 0;
+        int var buttons = 0;
+        int var shell_id = 0;
+        int var popup_id = 0;
+        int var hover = 0 - 1;
+        int var shown_hover = 0 - 1;
+        int var menu_open = 0;
+        int var last_buttons = 0;
+        int var full_redraw = 1;
+        int var win_hit = 0;
+        int var popup_hit = 0;
+        int var drag_state = 0;
+        int var clicked = 0;
+        int var key = 0;
+        int var i = 0;
+        int var icon_rect = 0;
+        int var new_hover = 0 - 1;
+        int var active = 0;
+
+        sys:gfx_enter();
+        x8shell:init();
+
+        if(x8cur:load(X8SESS_CUR_NORMAL, "sys32/lib/cursors/Normal.cur") != 0)
+            sys:serial_puts("x8cl: Normal.cur failed\n");
+        if(x8cur:load(X8SESS_CUR_HAND, "sys32/lib/cursors/Handwriting.cur") != 0)
+            sys:serial_puts("x8cl: Handwriting.cur failed\n");
+        if(x8cur:load(X8SESS_CUR_MOVE, "sys32/lib/cursors/Move.cur") != 0)
+            sys:serial_puts("x8cl: Move.cur failed\n");
+        if(x8cur:load(X8SESS_CUR_HELP, "sys32/lib/cursors/Help.cur") != 0)
+            sys:serial_puts("x8cl: Help.cur failed\n");
+        if(x8cur:load(X8SESS_CUR_BUSY, "sys32/lib/cursors/Busy.ani") != 0)
+            sys:serial_puts("x8cl: Busy.ani failed\n");
+        use_cursor(X8SESS_CUR_NORMAL);
+
+        shell_id = sys:peekq(X8S_WIN);
+        popup_id = x8win:alloc();
+        sys:pokeq(X8SESS_POPUP, popup_id);
+        x8shell:layout(shell_id, X8S_WIN + 32);
+        x8shell:publish(shell_id, hover, menu_open);
+        x8win:drag_init();
+
+        while(1) {
+            x8:mouse(&mx, &my, &buttons);
+
+            win_hit = x8win:hit(shell_id, mx, my);
+            drag_state = x8win:drag(shell_id, mx, my, buttons, win_hit);
+            if(drag_state == 1) {
+                x8shell:layout_icons(shell_id, X8S_WIN + 32);
+                x8shell:publish(shell_id, hover, menu_open);
+                full_redraw = 1;
+            } else if(drag_state == 2) {
+                x8cur:hide();
+            }
+
+            new_hover = 0 - 1;
+            i = 0;
+            while(i < X8_ICON_COUNT) {
+                icon_rect = X8S_WIN + 32 + i * 32;
+                if(x8:inside(mx, my, sys:peekq(icon_rect),
+                             sys:peekq(icon_rect + 8),
+                             sys:peekq(icon_rect + 16),
+                             sys:peekq(icon_rect + 24))) {
+                    new_hover = i;
+                    break;
+                }
+                i++;
+            }
+            hover = new_hover;
+
+            clicked = 0;
+            if((buttons & 1) && (last_buttons & 1) == 0) clicked = 1;
+            last_buttons = buttons;
+
+            key = x8:key();
+            if(key == X8_KEY_ESC) break;
+
+            x8win:init(popup_id, x8win:x(shell_id) + 48,
+                       x8win:y(shell_id) + 42, 330, 122,
+                       "X8 Help", 0, X8_WF_CLOSE);
+            popup_hit = x8win:hit(popup_id, mx, my);
+
+            if(clicked && drag_state == 0) {
+                if(menu_open && popup_hit == X8_HIT_CLOSE) {
+                    menu_open = 0;
+                    full_redraw = 1;
+                } else if(menu_open && popup_hit == X8_HIT_NONE) {
+                    menu_open = 0;
+                    full_redraw = 1;
+                } else if(win_hit == X8_HIT_CLOSE) {
+                    break;
+                } else if(x8:inside(mx, my, x8win:x(shell_id) + 3,
+                                    x8win:y(shell_id) + 26,
+                                    x8win:w(shell_id) - 6, 20)) {
+                    if(menu_open) menu_open = 0;
+                    else menu_open = 1;
+                    full_redraw = 1;
+                } else if(hover >= 0 && menu_open == 0) {
+                    launch(app_path(hover), mx, my);
+                    x8shell:layout_icons(shell_id, X8S_WIN + 32);
+                    last_buttons = buttons;
+                    hover = 0 - 1;
+                    full_redraw = 1;
+                    continue;
+                }
+            }
+
+            if(menu_open) {
+                if(hover == X8_ICON_NOTE) use_cursor(X8SESS_CUR_HAND);
+                else use_cursor(X8SESS_CUR_HELP);
+            } else if(win_hit == X8_HIT_FRAME || win_hit == X8_HIT_TITLE) {
+                use_cursor(X8SESS_CUR_MOVE);
+            } else if(hover == X8_ICON_NOTE) {
+                use_cursor(X8SESS_CUR_HAND);
+            } else {
+                use_cursor(X8SESS_CUR_NORMAL);
+            }
+
+            active = sys:peekq(X8SESS_ACTIVE);
+            x8cur:animate(active, sys:ticks());
+
+            if(full_redraw) {
+                x8cur:hide();
+                x8shell:publish(shell_id, hover, menu_open);
+                x8shell:draw(hover, menu_open);
+                shown_hover = hover;
+                full_redraw = 0;
+            } else if(hover != shown_hover) {
+                x8cur:hide();
+                if(shown_hover >= 0) {
+                    x8shell:draw_icon(shown_hover,
+                        X8S_WIN + 32 + shown_hover * 32, 0);
+                }
+                if(hover >= 0) {
+                    x8shell:draw_icon(hover,
+                        X8S_WIN + 32 + hover * 32, 1);
+                }
+                shown_hover = hover;
+            }
+            x8cur:draw(active, mx, my);
+            x8:sleep(5);
+        }
+
+        x8cur:hide();
+        sys:gfx_leave();
+        ret;
+    }
+}

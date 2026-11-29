@@ -1,0 +1,581 @@
+/// HCSF/XCL port of x8_cursor.c.
+///
+/// CUR/ICO and ANI files are decoded byte-for-byte through the Woodpile FS
+/// and graphics ABI.  Pixels are rendered as-is: no shadow, no filter, no
+/// monochrome conversion.  Handles are fixed raw-memory records so no HCSF
+/// local frame ever holds the large pixel arrays.
+
+include "x8"
+
+/// Five live cursors occupy 0x620000..0x6BE000; scratch and save state start
+/// after them so no ANI frame can overwrite another cursor's pixels.
+define X8C_BASE 0x620000
+define X8C_STRIDE 0x20000
+define X8C_SCRATCH 0x6C0000
+define X8C_SCRATCH_A 0x6D0000
+define X8C_SAVE 0x6E0000
+define X8C_BLEND 0x6F0000
+
+/// Cursor record offsets.
+define X8C_COUNT 0
+define X8C_W 8
+define X8C_H 16
+define X8C_DELAY 24
+define X8C_FRAME 32
+define X8C_HOTX 40
+define X8C_HOTY 240
+define X8C_COLOR 440
+define X8C_ALPHA 98752
+
+/// Save-state addresses.  These are absolute, not offsets: every use below
+/// passes them straight to sys:peekq/sys:pokeq.  Forgetting the base here used
+/// to overwrite low memory (including the kernel text) with cursor pixels.
+define X8CS_ACTIVE (X8C_SAVE + 0)
+define X8CS_X (X8C_SAVE + 8)
+define X8CS_Y (X8C_SAVE + 16)
+define X8CS_W (X8C_SAVE + 24)
+define X8CS_H (X8C_SAVE + 32)
+define X8CS_COUNT (X8C_SAVE + 40)
+define X8CS_ON (X8C_SAVE + 48)
+define X8CS_CUR (X8C_SAVE + 56)
+define X8CS_FRAME (X8C_SAVE + 64)
+define X8CS_DRAWX (X8C_SAVE + 72)
+define X8CS_DRAWY (X8C_SAVE + 80)
+define X8CS_HOTX (X8C_SAVE + 88)
+define X8CS_HOTY (X8C_SAVE + 96)
+define X8CS_PIXELS (X8C_SAVE + 104)
+define X8CS_DRAWN (X8C_SAVE + 4208)
+define X8CS_MASK (X8C_SAVE + 8312)
+
+namespace x8cur {
+    int fn rec(*args: int cur, int off) {
+        ret sys:peekq(cur + off);
+    }
+
+    void fn set_rec(*args: int cur, int off, int val) {
+        sys:pokeq(cur + off, val);
+    }
+
+    int fn shift_of(*args: int v) {
+        int var s = 0;
+        while(v && (v & 1) == 0) {
+            v = v >> 1;
+            s++;
+        }
+        ret s;
+    }
+
+    int fn mask_bits(*args: int mask) {
+        int var n = 0;
+        while(mask) {
+            n++;
+            mask = mask >> 1;
+        }
+        ret n;
+    }
+
+    int fn extract_channel(*args: int value, int mask) {
+        if(mask == 0) ret 0;
+        int var s = shift_of(mask);
+        int var bits = mask_bits(mask);
+        int var v = (value & mask) >> s;
+        if(bits >= 8) ret v & 255;
+        int var maxv = (1 << bits) - 1;
+        if(maxv <= 0) ret 0;
+        ret (v * 255) / maxv;
+    }
+
+    void fn blend_init(*args: none) {
+        if(sys:peekq(X8C_BLEND) != 0) ret;
+        sys:pokeq(X8C_BLEND + 8, shift_of(x8:color(255, 0, 0)));
+        sys:pokeq(X8C_BLEND + 16, shift_of(x8:color(0, 255, 0)));
+        sys:pokeq(X8C_BLEND + 24, shift_of(x8:color(0, 0, 255)));
+        sys:pokeq(X8C_BLEND, 1);
+    }
+
+    int fn blend_pixel(*args: int bg, int fg, int a) {
+        if(a >= 255) ret fg;
+        if(a <= 0) ret bg;
+        blend_init();
+        int var sr = sys:peekq(X8C_BLEND + 8);
+        int var sg = sys:peekq(X8C_BLEND + 16);
+        int var sb = sys:peekq(X8C_BLEND + 24);
+        int var br = (bg >> sr) & 255;
+        int var bg2 = (bg >> sg) & 255;
+        int var bb = (bg >> sb) & 255;
+        int var fr = (fg >> sr) & 255;
+        int var fg2 = (fg >> sg) & 255;
+        int var fb = (fg >> sb) & 255;
+        int var ia = 255 - a;
+        int var rr = (fr * a + br * ia) / 255;
+        int var gg = (fg2 * a + bg2 * ia) / 255;
+        int var bbb = (fb * a + bb * ia) / 255;
+        ret x8:color(rr, gg, bbb);
+    }
+
+    int fn decode_dib(*args: int dib, int size, undefined long ow,
+                      undefined long oh, undefined long ocolor,
+                      undefined long oalpha) {
+        if(size < 40) ret -1;
+        int var hdr = sys:peekd(dib);
+        if(hdr < 40) ret -1;
+        int var w = sys:peekd(dib + 4);
+        int var fullh = sys:peekd(dib + 8);
+        int var h = fullh;
+        if(fullh > 0) h = fullh / 2; else h = 0 - fullh / 2;
+        int var bpp = sys:peekw(dib + 14);
+        int var comp = sys:peekd(dib + 16);
+        int var used = sys:peekd(dib + 32);
+        if(w <= 0 || h <= 0 || w > X8_CURSOR_MAX_W || h > X8_CURSOR_MAX_H) ret -1;
+        if(bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) ret -1;
+        if(comp != 0 && comp != 3) ret -1;
+
+        int var off = hdr;
+        int var rm = 0;
+        int var gm = 0;
+        int var bm = 0;
+        int var am = 0;
+        if(comp == 3) {
+            if(off + 12 > size) ret -1;
+            rm = sys:peekd(dib + off);
+            gm = sys:peekd(dib + off + 4);
+            bm = sys:peekd(dib + off + 8);
+            am = 0xFF000000;
+            off += 12;
+        } else if(bpp == 32) {
+            rm = 0x00FF0000;
+            gm = 0x0000FF00;
+            bm = 0x000000FF;
+            am = 0xFF000000;
+        } else if(bpp == 16) {
+            rm = 0x00007C00;
+            gm = 0x000003E0;
+            bm = 0x0000001F;
+        }
+
+        int var pc = 0;
+        if(bpp <= 8) {
+            pc = used;
+            if(pc == 0) pc = 1 << bpp;
+            if(pc > 256) pc = 256;
+        }
+        if(off + pc * 4 > size) ret -1;
+        int var palette = dib + off;
+        off += pc * 4;
+        int var xstride = ((w * bpp + 31) / 32) * 4;
+        int var astride = ((w + 31) / 32) * 4;
+        if(off + xstride * h + astride * h > size) ret -1;
+        int var xor = dib + off;
+        int var andmask = xor + xstride * h;
+
+        int var use_alpha = 0;
+        int var row = 0;
+        int var src = 0;
+        int var xx = 0;
+        if(bpp == 32 && am) {
+            row = 0;
+            while(row < h && use_alpha == 0) {
+                src = xor + (h - 1 - row) * xstride;
+                xx = 0;
+                while(xx < w) {
+                    if(extract_channel(sys:peekd(src + xx * 4), am) != 0) {
+                        use_alpha = 1;
+                    }
+                    xx++;
+                }
+                row++;
+            }
+        }
+
+        row = 0;
+        while(row < h) {
+            src = xor + (h - 1 - row) * xstride;
+            int var maskrow = andmask + (h - 1 - row) * astride;
+            xx = 0;
+            while(xx < w) {
+                int var rr = 0;
+                int var gg = 0;
+                int var bb = 0;
+                int var aa = 255;
+                int var masked = 0;
+                if(sys:peekb(maskrow + (xx >> 3)) & (128 >> (xx & 7))) masked = 1;
+
+                if(bpp == 32) {
+                    int var v = sys:peekd(src + xx * 4);
+                    rr = extract_channel(v, rm);
+                    gg = extract_channel(v, gm);
+                    bb = extract_channel(v, bm);
+                    if(use_alpha) aa = extract_channel(v, am);
+                } else if(bpp == 24) {
+                    int var p24 = src + xx * 3;
+                    bb = sys:peekb(p24);
+                    gg = sys:peekb(p24 + 1);
+                    rr = sys:peekb(p24 + 2);
+                } else if(bpp == 16) {
+                    int var v16 = sys:peekw(src + xx * 2);
+                    rr = extract_channel(v16, rm);
+                    gg = extract_channel(v16, gm);
+                    bb = extract_channel(v16, bm);
+                } else {
+                    int var idx = 0;
+                    if(bpp == 8) idx = sys:peekb(src + xx);
+                    if(bpp == 4) {
+                        if(xx & 1) idx = sys:peekb(src + (xx >> 1)) & 15;
+                        else idx = sys:peekb(src + (xx >> 1)) >> 4;
+                    }
+                    if(bpp == 1) idx = (sys:peekb(src + (xx >> 3)) >> (7 - (xx & 7))) & 1;
+                    if(idx >= pc) idx = 0;
+                    int var pidx = palette + idx * 4;
+                    bb = sys:peekb(pidx);
+                    gg = sys:peekb(pidx + 1);
+                    rr = sys:peekb(pidx + 2);
+                }
+
+                int var k = row * w + xx;
+                sys:pokeq(ocolor + k * 4, x8:color(rr, gg, bb));
+                if(bpp == 32 && use_alpha) {
+                    sys:pokeb(oalpha + k, aa);
+                } else {
+                    if(masked) sys:pokeb(oalpha + k, 0);
+                    else sys:pokeb(oalpha + k, 255);
+                }
+                xx++;
+            }
+            row++;
+        }
+
+        sys:pokeq(ow, w);
+        sys:pokeq(oh, h);
+        ret 0;
+    }
+
+    int fn decode_cur(*args: int buf, int size, undefined long ow,
+                      undefined long oh, undefined long ohx, undefined long ohy,
+                      undefined long ocolor, undefined long oalpha) {
+        if(size < 22) ret -1;
+        if(sys:peekw(buf) != 0) ret -1;
+        int var typ = sys:peekw(buf + 2);
+        if(typ != 1 && typ != 2) ret -1;
+        int var count = sys:peekw(buf + 4);
+        if(count == 0 || count > 64) ret -1;
+
+        int var best = -1;
+        int var best_score = -1;
+        int var best_bpp = 0;
+        int var i = 0;
+        while(i < count) {
+            int var e = buf + 6 + 16 * i;
+            int var bytes = sys:peekd(e + 8);
+            int var off = sys:peekd(e + 12);
+            if(off + 40 > size || off + bytes > size || bytes < 40) {
+                i++;
+                continue;
+            }
+            int var ww = sys:peekb(buf + off + 4);
+            int var hh = sys:peekb(buf + off + 8);
+            int var hh2 = hh / 2;
+            int var bpp = sys:peekw(buf + off + 14);
+            int var score = bpp * 100;
+            if(ww == X8_CURSOR_MAX_W && hh2 == X8_CURSOR_MAX_H) score += 40;
+            if(ww <= X8_CURSOR_MAX_W && hh2 <= X8_CURSOR_MAX_H) score += 20;
+            if(score > best_score || (score == best_score && bpp > best_bpp)) {
+                best_score = score;
+                best_bpp = bpp;
+                best = i;
+            }
+            i++;
+        }
+        if(best < 0) ret -1;
+
+        int var eb = buf + 6 + 16 * best;
+        int var ebytes = sys:peekd(eb + 8);
+        int var eoff = sys:peekd(eb + 12);
+        if(decode_dib(buf + eoff, ebytes, ow, oh, ocolor, oalpha) != 0) ret -1;
+        int var hx = sys:peekw(eb + 4);
+        int var hy = sys:peekw(eb + 6);
+        int var fw = sys:peekq(ow);
+        int var fh = sys:peekq(oh);
+        if(hx >= fw) hx = fw - 1;
+        if(hy >= fh) hy = fh - 1;
+        sys:pokeq(ohx, hx);
+        sys:pokeq(ohy, hy);
+        ret 0;
+    }
+
+    int fn decode_ani(*args: int buf, int size, int cur) {
+        if(size < 56) ret -1;
+        if(sys:peekd(buf + 8) != 0x4E4F4341) ret -1;
+        int var jif = 2;
+        if(size >= 52) jif = sys:peekd(buf + 48);
+        int var delay = (jif * 1000) / 60;
+        if(delay < 16) delay = 33;
+        sys:pokeq(cur + X8C_DELAY, delay);
+
+        int var off = 12;
+        while(off + 8 <= size) {
+            int var chunk = sys:peekd(buf + off);
+            int var len = sys:peekd(buf + off + 4);
+            int var next = off + 8 + len + (len & 1);
+            if(next < off || off + 8 + len > size) ret -1;
+
+            if(chunk == 0x5453494C && len >= 4 &&
+               sys:peekd(buf + off + 8) == 0x6D617266) {
+                int var sub = off + 12;
+                int var end = off + 8 + len;
+                while(sub + 8 <= end && sys:peekq(cur + X8C_COUNT) < X8_CURSOR_MAX_FRAMES) {
+                    int var sid = sys:peekd(buf + sub);
+                    int var slen = sys:peekd(buf + sub + 4);
+                    if(sub + 8 + slen > end) ret -1;
+                    if(sid == 0x6E6F6369) {
+                        int var w = 0;
+                        int var h = 0;
+                        int var hx = 0;
+                        int var hy = 0;
+                        if(decode_cur(buf + sub + 8, slen, &w, &h, &hx, &hy,
+                                      X8C_SCRATCH, X8C_SCRATCH_A) == 0) {
+                            int var f = sys:peekq(cur + X8C_COUNT);
+                            sys:pokeq(cur + X8C_W, w);
+                            sys:pokeq(cur + X8C_H, h);
+                            sys:pokeq(cur + X8C_HOTX + f * 8, hx);
+                            sys:pokeq(cur + X8C_HOTY + f * 8, hy);
+                            int var k = 0;
+                            while(k < X8_CURSOR_PIXELS) {
+                                sys:pokeq(cur + X8C_COLOR + (f * X8_CURSOR_PIXELS + k) * 4,
+                                          sys:peekq(X8C_SCRATCH + k * 4));
+                                sys:pokeb(cur + X8C_ALPHA + f * X8_CURSOR_PIXELS + k,
+                                          sys:peekb(X8C_SCRATCH_A + k));
+                                k++;
+                            }
+                            sys:pokeq(cur + X8C_COUNT, f + 1);
+                        }
+                    }
+                    sub += 8 + slen + (slen & 1);
+                }
+            }
+            off = next;
+        }
+        if(sys:peekq(cur + X8C_COUNT) > 0) ret 0;
+        ret -1;
+    }
+
+    int fn load(*args: int cur, char* path) {
+        int var data = 0;
+        int var size = 0;
+        if(sys:fs_read(path, &data, &size) != 0) ret -1;
+        if(size < 22) ret -1;
+
+        int var i = 0;
+        while(i < 24) {
+            sys:pokeq(cur + X8C_HOTX + i * 8, 0);
+            sys:pokeq(cur + X8C_HOTY + i * 8, 0);
+            i++;
+        }
+        sys:pokeq(cur + X8C_COUNT, 0);
+        sys:pokeq(cur + X8C_W, 0);
+        sys:pokeq(cur + X8C_H, 0);
+        sys:pokeq(cur + X8C_DELAY, 100);
+        sys:pokeq(cur + X8C_FRAME, 0);
+
+        if(sys:peekd(data) == 0x46464952) ret decode_ani(data, size, cur);
+
+        int var w = 0;
+        int var h = 0;
+        int var hx = 0;
+        int var hy = 0;
+        if(decode_cur(data, size, &w, &h, &hx, &hy,
+                      cur + X8C_COLOR, cur + X8C_ALPHA) != 0) ret -1;
+        sys:pokeq(cur + X8C_W, w);
+        sys:pokeq(cur + X8C_H, h);
+        sys:pokeq(cur + X8C_HOTX, hx);
+        sys:pokeq(cur + X8C_HOTY, hy);
+        sys:pokeq(cur + X8C_COUNT, 1);
+        ret 0;
+    }
+
+    void fn reset(*args: int cur) {
+        sys:pokeq(cur + X8C_FRAME, 0);
+    }
+
+    void fn set_frame(*args: int cur, int frame) {
+        int var n = sys:peekq(cur + X8C_COUNT);
+        if(n <= 0) ret;
+        if(frame < 0) frame = 0;
+        if(frame >= n) frame = n - 1;
+        sys:pokeq(cur + X8C_FRAME, frame);
+    }
+
+    void fn animate(*args: int cur, int now_ms) {
+        int var n = sys:peekq(cur + X8C_COUNT);
+        int var delay = sys:peekq(cur + X8C_DELAY);
+        if(n <= 1 || delay <= 0) ret;
+        sys:pokeq(cur + X8C_FRAME, (now_ms / delay) % n);
+    }
+
+    int fn hot_x(*args: int cur) {
+        if(sys:peekq(cur + X8C_COUNT) <= 0) ret 0;
+        ret sys:peekq(cur + X8C_HOTX + sys:peekq(cur + X8C_FRAME) * 8);
+    }
+
+    int fn hot_y(*args: int cur) {
+        if(sys:peekq(cur + X8C_COUNT) <= 0) ret 0;
+        ret sys:peekq(cur + X8C_HOTY + sys:peekq(cur + X8C_FRAME) * 8);
+    }
+
+    int fn frames(*args: int cur) {
+        ret sys:peekq(cur + X8C_COUNT);
+    }
+
+    int fn pixels_intact(*args: none) {
+        if(sys:peekq(X8CS_ACTIVE) == 0) ret 0;
+        int var sw = sys:peekq(X8CS_W);
+        int var sh = sys:peekq(X8CS_H);
+        if(sw <= 0 || sh <= 0) ret 0;
+        int var total = sw * sh;
+        int var k = 0;
+        while(k < total) {
+            if(sys:peekb(X8CS_MASK + k)) {
+                int var px = sys:peekq(X8CS_X) + k % sw;
+                int var py = sys:peekq(X8CS_Y) + k / sw;
+                if(sys:gfx_getpixel(px, py) != sys:peekq(X8CS_DRAWN + k * 4)) ret 0;
+            }
+            k++;
+        }
+        ret 1;
+    }
+
+    void fn hide(*args: none) {
+        if(sys:peekq(X8CS_ACTIVE) == 0) ret;
+        int var total = sys:peekq(X8CS_W) * sys:peekq(X8CS_H);
+        int var k = 0;
+        while(k < total) {
+            if(sys:peekb(X8CS_MASK + k)) {
+                sys:gfx_pixel(sys:peekq(X8CS_X) + k % sys:peekq(X8CS_W),
+                              sys:peekq(X8CS_Y) + k / sys:peekq(X8CS_W),
+                              sys:peekq(X8CS_PIXELS + k * 4));
+            }
+            k++;
+        }
+        sys:pokeq(X8CS_ACTIVE, 0);
+        sys:pokeq(X8CS_CUR, 0);
+    }
+
+    void fn draw(*args: int cur, int x, int y) {
+        if(sys:peekq(cur + X8C_COUNT) <= 0) ret;
+        int var frame = sys:peekq(cur + X8C_FRAME);
+        if(frame < 0 || frame >= sys:peekq(cur + X8C_COUNT)) frame = 0;
+        int var hx = sys:peekq(cur + X8C_HOTX + frame * 8);
+        int var hy = sys:peekq(cur + X8C_HOTY + frame * 8);
+        int var same = 0;
+        if(sys:peekq(X8CS_ACTIVE) && sys:peekq(X8CS_CUR) == cur &&
+           sys:peekq(X8CS_FRAME) == frame && sys:peekq(X8CS_DRAWX) == x &&
+           sys:peekq(X8CS_DRAWY) == y && sys:peekq(X8CS_HOTX) == hx &&
+           sys:peekq(X8CS_HOTY) == hy) same = 1;
+        if(same && pixels_intact()) ret;
+
+        if(sys:peekq(X8CS_ACTIVE)) {
+            if(same) sys:pokeq(X8CS_ACTIVE, 0);
+            else hide();
+        }
+
+        int var left = x - hx;
+        int var top = y - hy;
+        int var fbw = sys:gfx_width();
+        int var fbh = sys:gfx_height();
+        int var sx0 = left;
+        int var sy0 = top;
+        int var sx1 = left + sys:peekq(cur + X8C_W);
+        int var sy1 = top + sys:peekq(cur + X8C_H);
+        if(sx0 < 0) sx0 = 0;
+        if(sy0 < 0) sy0 = 0;
+        if(sx1 > fbw) sx1 = fbw;
+        if(sy1 > fbh) sy1 = fbh;
+        if(sx1 <= sx0 || sy1 <= sy0) ret;
+
+        blend_init();
+        sys:pokeq(X8CS_X, sx0);
+        sys:pokeq(X8CS_Y, sy0);
+        sys:pokeq(X8CS_W, sx1 - sx0);
+        sys:pokeq(X8CS_H, sy1 - sy0);
+        sys:pokeq(X8CS_COUNT, 0);
+        sys:pokeq(X8CS_ON, 1);
+
+        int var row = 0;
+        while(row < sy1 - sy0) {
+            int var col = 0;
+            while(col < sx1 - sx0) {
+                int var px = sx0 + col;
+                int var py = sy0 + row;
+                int var k = row * (sx1 - sx0) + col;
+                int var a = 0;
+                int var src = 0;
+                int var li = (py - top) * sys:peekq(cur + X8C_W) + (px - left);
+                if(li >= 0 && li < sys:peekq(cur + X8C_W) * sys:peekq(cur + X8C_H)) {
+                    int var fi = frame * X8_CURSOR_PIXELS + li;
+                    a = sys:peekb(cur + X8C_ALPHA + fi);
+                    src = sys:peekq(cur + X8C_COLOR + fi * 4);
+                }
+                if(a > 0) sys:pokeb(X8CS_MASK + k, 1);
+                else sys:pokeb(X8CS_MASK + k, 0);
+                if(a == 0) {
+                    col++;
+                    continue;
+                }
+                int var bg = sys:gfx_getpixel(px, py);
+                sys:pokeq(X8CS_PIXELS + k * 4, bg);
+                sys:gfx_pixel(px, py, blend_pixel(bg, src, a));
+                sys:pokeq(X8CS_DRAWN + k * 4, sys:gfx_getpixel(px, py));
+                col++;
+            }
+            row++;
+        }
+
+        sys:pokeq(X8CS_CUR, cur);
+        sys:pokeq(X8CS_FRAME, frame);
+        sys:pokeq(X8CS_DRAWX, x);
+        sys:pokeq(X8CS_DRAWY, y);
+        sys:pokeq(X8CS_HOTX, hx);
+        sys:pokeq(X8CS_HOTY, hy);
+        sys:pokeq(X8CS_ACTIVE, 1);
+    }
+
+    void fn image_draw(*args: int img, int x, int y, int scale) {
+        if(sys:peekq(img + X8C_COUNT) <= 0 || scale <= 0) ret;
+        int var frame = sys:peekq(img + X8C_FRAME);
+        if(frame < 0 || frame >= sys:peekq(img + X8C_COUNT)) frame = 0;
+        int var ww = sys:peekq(img + X8C_W) * scale;
+        int var hh = sys:peekq(img + X8C_H) * scale;
+        int var fbw = sys:gfx_width();
+        int var fbh = sys:gfx_height();
+        int var sx0 = x;
+        int var sy0 = y;
+        int var sx1 = x + ww;
+        int var sy1 = y + hh;
+        if(sx0 < 0) sx0 = 0;
+        if(sy0 < 0) sy0 = 0;
+        if(sx1 > fbw) sx1 = fbw;
+        if(sy1 > fbh) sy1 = fbh;
+        if(sx1 <= sx0 || sy1 <= sy0) ret;
+
+        blend_init();
+        int var py = sy0;
+        while(py < sy1) {
+            int var row = (py - y) / scale;
+            int var px = sx0;
+            while(px < sx1) {
+                int var col = (px - x) / scale;
+                int var li = row * sys:peekq(img + X8C_W) + col;
+                if(li >= 0 && li < sys:peekq(img + X8C_W) * sys:peekq(img + X8C_H)) {
+                    int var fi = frame * X8_CURSOR_PIXELS + li;
+                    int var a = sys:peekb(img + X8C_ALPHA + fi);
+                    if(a > 0) {
+                        int var src = sys:peekq(img + X8C_COLOR + fi * 4);
+                        int var bg = sys:gfx_getpixel(px, py);
+                        sys:gfx_pixel(px, py, blend_pixel(bg, src, a));
+                    }
+                }
+                px++;
+            }
+            py++;
+        }
+    }
+}

@@ -1,0 +1,235 @@
+/// HCSF/XCL port of x8_shell.c: Program Manager desktop and icon grid.
+/// The shared record at 0x7F0000 lets child apps repaint the launcher
+/// exactly where the parent left it after a drag.
+
+include "x8win"
+include "x8cur"
+
+define X8S_WIN 0x600000 + 0x1800
+/// Icon records live above the five cursor records and below the shared
+/// shell/session records at 0x7F0000.
+define X8S_ICONS 0x700000
+
+define X8S_ICON0_PATH "sys32/icons/snake.ico"
+define X8S_ICON1_PATH "sys32/icons/pingpong.ico"
+define X8S_ICON2_PATH "sys32/icons/paint.ico"
+define X8S_ICON3_PATH "sys32/icons/notepad.ico"
+define X8S_ICON4_PATH "sys32/icons/term.ico"
+
+namespace x8shell {
+    void fn shared_set(*args: int off, int val) {
+        sys:pokeq(X8_SHELL_SHARED_ADDR + off, val);
+    }
+
+    int fn shared_get(*args: int off) {
+        ret sys:peekq(X8_SHELL_SHARED_ADDR + off);
+    }
+
+    void fn layout_icons(*args: int id, undefined long icons) {
+        int var cx = 0;
+        int var cy = 0;
+        int var cw = 0;
+        int var ch = 0;
+        x8win:client(id, &cx, &cy, &cw, &ch);
+        int var tw = 168;
+        int var th = 136;
+        int var gapx = 24;
+        int var gapy = 18;
+        int var rows = (X8_ICON_COUNT + 1) / 2;
+        int var gridw = tw * 2 + gapx;
+        int var gridh = th * rows + gapy * (rows - 1);
+        int var ox = cx + (cw - gridw) / 2;
+        int var oy = cy + 42 + ((ch - 42 - gridh) / 2);
+        if(oy < cy + 34) oy = cy + 34;
+
+        int var i = 0;
+        while(i < X8_ICON_COUNT) {
+            int var p = icons + i * 32;
+            sys:pokeq(p, ox + (i % 2) * (tw + gapx));
+            sys:pokeq(p + 8, oy + (i / 2) * (th + gapy));
+            sys:pokeq(p + 16, tw);
+            sys:pokeq(p + 24, th);
+            i++;
+        }
+    }
+
+    void fn layout(*args: int id, undefined long icons) {
+        int var sw = sys:gfx_width();
+        int var sh = sys:gfx_height();
+        int var ww = 920;
+        int var wh = 640;
+        if(sw < 1024) ww = sw - 40;
+        if(sh < 720) wh = sh - 80;
+        if(ww < 420) ww = 420;
+        if(wh < 400) wh = 400;
+        int var wx = (sw - ww) / 2;
+        int var wy = (sh - wh) / 2;
+        if(wy < 28) wy = 28;
+        x8win:init(id, wx, wy, ww, wh, "Program Manager",
+                   "File  Options  Help", X8_WF_CLOSE | X8_WF_MENU);
+        layout_icons(id, icons);
+    }
+
+    void fn init(*args: none) {
+        if(sys:peekq(X8S_WIN) != 0) ret;
+        x8cur:load(X8S_ICONS + 0 * X8C_STRIDE, X8S_ICON0_PATH);
+        x8cur:load(X8S_ICONS + 1 * X8C_STRIDE, X8S_ICON1_PATH);
+        x8cur:load(X8S_ICONS + 2 * X8C_STRIDE, X8S_ICON2_PATH);
+        x8cur:load(X8S_ICONS + 3 * X8C_STRIDE, X8S_ICON3_PATH);
+        x8cur:load(X8S_ICONS + 4 * X8C_STRIDE, X8S_ICON4_PATH);
+        int var id = x8win:alloc();
+        sys:pokeq(X8S_WIN, id);
+        layout(id, X8S_WIN + 32);
+    }
+
+    void fn publish(*args: int id, int hover, int menu_open) {
+        shared_set(0, X8_SHELL_SHARED_MAGIC);
+        shared_set(8, x8win:x(id));
+        shared_set(16, x8win:y(id));
+        shared_set(24, x8win:w(id));
+        shared_set(32, x8win:h(id));
+        shared_set(40, hover);
+        shared_set(48, menu_open);
+        x8win:init(id, x8win:x(id), x8win:y(id), x8win:w(id), x8win:h(id),
+                   "Program Manager", "File  Options  Help",
+                   X8_WF_CLOSE | X8_WF_MENU);
+    }
+
+    int fn icon_label(*args: int kind) {
+        if(kind == X8_ICON_SNAKE) ret 'S';
+        if(kind == X8_ICON_PONG) ret 'P';
+        if(kind == X8_ICON_PAINT) ret 'A';
+        if(kind == X8_ICON_NOTE) ret 'N';
+        ret 'T';
+    }
+
+    void fn draw_icon(*args: int kind, undefined long r, int hover) {
+        if(kind < 0 || kind >= X8_ICON_COUNT) ret;
+        int var rx = sys:peekq(r);
+        int var ry = sys:peekq(r + 8);
+        int var rw = sys:peekq(r + 16);
+        int var rh = sys:peekq(r + 24);
+        int var face = x8win:white();
+        if(hover) face = x8:color(220, 236, 250);
+        x8:fill(rx, ry, rw, rh, face);
+        int var edge = x8win:shadow();
+        if(hover) edge = x8win:blue();
+        x8:border(rx, ry, rw, rh, edge);
+        x8:hline(rx + 1, ry + 1, rw - 2, x8win:white());
+        x8:vline(rx + 1, ry + 1, 1, x8win:white());
+
+        int var px = rx + (rw - 64) / 2;
+        int var py = ry + 12;
+        int var img = X8S_ICONS + kind * X8C_STRIDE;
+        if(x8cur:frames(img) > 0) {
+            x8cur:image_draw(img, px, py, 4);
+        } else if(kind == X8_ICON_SNAKE) {
+            x8:fill(px + 4, py + 4, 56, 52, x8:color(12, 74, 22));
+            x8:border(px + 4, py + 4, 56, 52, x8win:black());
+            x8:fill(px + 14, py + 28, 12, 10, x8:color(40, 200, 50));
+            x8:fill(px + 24, py + 28, 12, 10, x8:color(30, 170, 40));
+            x8:fill(px + 34, py + 28, 12, 10, x8:color(30, 170, 40));
+            x8:fill(px + 42, py + 20, 10, 10, x8:color(50, 220, 60));
+            x8:fill(px + 16, py + 10, 8, 8, x8win:red());
+        } else if(kind == X8_ICON_PONG) {
+            x8:fill(px + 4, py + 4, 56, 52, x8:color(0, 30, 90));
+            x8:border(px + 4, py + 4, 56, 52, x8win:white());
+            int var yy = py + 8;
+            while(yy < py + 52) {
+                x8:fill(px + 31, yy, 2, 5, x8win:white());
+                yy += 10;
+            }
+            x8:fill(px + 8, py + 16, 5, 22, x8win:white());
+            x8:fill(px + 51, py + 24, 5, 22, x8win:white());
+            x8:fill(px + 28, py + 30, 6, 6, x8win:yellow());
+        } else if(kind == X8_ICON_PAINT) {
+            x8:fill(px + 8, py + 12, 48, 42, x8:color(240, 226, 190));
+            x8:border(px + 8, py + 12, 48, 42, x8win:black());
+            x8:fill(px + 14, py + 18, 8, 8, x8win:red());
+            x8:fill(px + 25, py + 18, 8, 8, x8win:yellow());
+            x8:fill(px + 36, py + 18, 8, 8, x8win:green());
+            x8:fill(px + 14, py + 29, 8, 8, x8win:blue());
+            x8:fill(px + 25, py + 29, 8, 8, x8win:cyan());
+            x8:fill(px + 36, py + 29, 8, 8, x8win:red());
+            x8:line(px + 18, py + 48, px + 46, py + 22, x8:color(120, 80, 40));
+            x8:fill(px + 44, py + 18, 8, 8, x8win:black());
+        } else {
+            x8:fill(px + 12, py + 4, 42, 56, x8:color(240, 240, 240));
+            x8:border(px + 12, py + 4, 42, 56, x8win:black());
+            x8:fill(px + 44, py + 4, 10, 10, x8win:white());
+            x8:line(px + 44, py + 4, px + 53, py + 13, x8win:black());
+            int var line = 0;
+            while(line < 5) {
+                x8:hline(px + 18, py + 20 + line * 8, 28, x8:color(90, 90, 90));
+                line++;
+            }
+        }
+
+        /// Plain label glyph; the C launcher's bitmap icons are loaded by
+        /// x8_cursor, whose HCSF port is in x8cur.hcsf.
+        char var label[2];
+        label[0] = icon_label(kind);
+        label[1] = 0;
+        x8:text_center(rx + 4, ry + rh - 22, rw - 8, &label, x8win:black(), face);
+    }
+
+    void fn draw(*args: int hover, int menu_open) {
+        init();
+        int var id = sys:peekq(X8S_WIN);
+        if(shared_get(0) == X8_SHELL_SHARED_MAGIC) {
+            x8win:init(id, shared_get(8), shared_get(16), shared_get(24),
+                       shared_get(32), "Program Manager",
+                       "File  Options  Help", X8_WF_CLOSE | X8_WF_MENU);
+        }
+
+        int var sw = sys:gfx_width();
+        int var sh = sys:gfx_height();
+        x8win:desktop_fill();
+        x8:fill(0, 0, sw, 24, x8win:white());
+        x8:hline(0, 23, sw, x8win:black());
+        x8:text(10, 5, "X8  File  Options  Help", x8win:black(), x8win:white());
+        x8:text_center(0, 5, sw, "Woodpile Program Manager 1.01",
+                       x8win:blue(), x8win:white());
+        x8win:status_bar(sh - 28, 28,
+            "Click an icon to launch  -  Esc to exit X8  -  PS/2 mouse active");
+
+        x8win:draw(id, 1);
+
+        int var cx = 0;
+        int var cy = 0;
+        int var cw = 0;
+        int var ch = 0;
+        x8win:client(id, &cx, &cy, &cw, &ch);
+        x8:text(cx + 12, cy + 12,
+                "Welcome to X8 - a tiny window session for Woodpile",
+                x8win:black(), x8win:white());
+        x8:hline(cx + 12, cy + 30, cw - 24, x8win:shadow());
+
+        layout_icons(id, X8S_WIN + 32);
+        int var i = 0;
+        while(i < X8_ICON_COUNT) {
+            draw_icon(i, X8S_WIN + 32 + i * 32, hover == i);
+            i++;
+        }
+
+        if(menu_open) {
+            int var help = x8win:alloc();
+            x8win:init(help, x8win:x(id) + 48, x8win:y(id) + 42, 330, 122,
+                       "X8 Help", 0, X8_WF_CLOSE);
+            x8win:draw(help, 1);
+            int var hx = 0;
+            int var hy = 0;
+            int var hw = 0;
+            int var hh = 0;
+            x8win:client(help, &hx, &hy, &hw, &hh);
+            x8:text(hx + 10, hy + 10, "Woodpile X8 session",
+                    x8win:black(), x8win:white());
+            x8:text(hx + 10, hy + 32, "Mouse: click icons to launch",
+                    x8win:black(), x8win:white());
+            x8:text(hx + 10, hy + 52, "Keys:  arrows, Esc to leave",
+                    x8win:black(), x8win:white());
+            x8:text(hx + 10, hy + 72, "Apps: snake, pong, paint, notes",
+                    x8win:black(), x8win:white());
+        }
+    }
+}

@@ -1,0 +1,50 @@
+/// HCSF/XCL port of x8_winapi.h - handle-based window API declarations.
+
+define X8_WF_CLOSE 1
+define X8_WF_MENU 2
+
+define X8_HIT_NONE 0
+define X8_HIT_FRAME 1
+define X8_HIT_CLOSE 2
+define X8_HIT_CLIENT 3
+define X8_HIT_TITLE 4
+
+define X8_WIN_BLACK_R 0
+define X8_WIN_WHITE_R 255
+define X8_WIN_FACE_R 214
+define X8_WIN_DARK_R 92
+define X8_WIN_SHADOW_R 135
+define X8_WIN_BLUE_R 0
+define X8_WIN_BLUE_G 0
+define X8_WIN_BLUE_B 160
+define X8_WIN_CYAN_G 128
+define X8_WIN_YELLOW_R 232
+define X8_WIN_GREEN_G 140
+define X8_WIN_RED_R 190
+
+namespace x8win {
+    int fn alloc(*args: none);
+    void fn init(*args: int id, int x, int y, int w, int h, char* title,
+                 char* menu, int flags);
+    void fn draw(*args: int id, int focused);
+    int fn hit(*args: int id, int mx, int my);
+    void fn client(*args: int id, undefined long px, undefined long py,
+                   undefined long pw, undefined long ph);
+    int fn x(*args: int id);
+    int fn y(*args: int id);
+    int fn w(*args: int id);
+    int fn h(*args: int id);
+    int fn flags(*args: int id);
+    void fn setxy(*args: int id, int nx, int ny);
+
+    void fn drag_init(*args: none);
+    int fn drag(*args: int id, int mx, int my, int buttons, int hit);
+
+    void fn desktop_restore_rect(*args: int x, int y, int w, int h);
+    void fn desktop_fill(*args: none);
+    void fn desktop_background(*args: none);
+    void fn button(*args: int x, int y, int w, int h, char* label, int pressed);
+    int fn button_hit(*args: int x, int y, int w, int h, int mx, int my);
+    void fn status_bar(*args: int y, int h, char* message);
+    void fn checker(*args: int x, int y, int w, int h, int cell);
+}

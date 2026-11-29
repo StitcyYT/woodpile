@@ -1,0 +1,355 @@
+/// HCSF/XCL port of x8_winapi.c.
+///
+/// x8_window_t pointers are replaced by integer handles so the whole port
+/// stays within HCSF's integer/pointer model.  Window records live in a
+/// reserved scratch page; M nmonic names mirror the original C API.
+
+include "x8"
+
+define X8W_BASE 0x600000
+define X8W_COUNT (X8W_BASE + 0x0)
+define X8W_REC (X8W_BASE + 0x100)
+define X8W_STRIDE 64
+define X8W_DRAG (X8W_BASE + 0x1000)
+define X8W_OUTLINE (X8W_BASE + 0x2000)
+define X8W_OUTLINE_MAX 4096
+
+/// Forward declaration: the shell library owns the full desktop repaint.
+namespace x8shell {
+    void fn draw(*args: int hover, int menu_open);
+}
+
+namespace x8win {
+    int fn black(*args: none) { ret x8:color(0, 0, 0); }
+    int fn white(*args: none) { ret x8:color(255, 255, 255); }
+    int fn face(*args: none) { ret x8:color(214, 214, 214); }
+    int fn dark(*args: none) { ret x8:color(92, 92, 92); }
+    int fn shadow(*args: none) { ret x8:color(135, 135, 135); }
+    int fn blue(*args: none) { ret x8:color(0, 0, 160); }
+    int fn cyan(*args: none) { ret x8:color(0, 128, 128); }
+    int fn yellow(*args: none) { ret x8:color(232, 216, 80); }
+    int fn green(*args: none) { ret x8:color(0, 140, 40); }
+    int fn red(*args: none) { ret x8:color(190, 30, 30); }
+
+    int fn field(*args: int id, int off) {
+        ret sys:peekq(X8W_REC + id * X8W_STRIDE + off);
+    }
+
+    void fn set_field(*args: int id, int off, int val) {
+        sys:pokeq(X8W_REC + id * X8W_STRIDE + off, val);
+    }
+
+    int fn alloc(*args: none) {
+        int var id = sys:peekq(X8W_COUNT);
+        sys:pokeq(X8W_COUNT, id + 1);
+        ret id;
+    }
+
+    void fn init(*args: int id, int x, int y, int w, int h, char* title,
+                 char* menu, int flags) {
+        set_field(id, 0, x);
+        set_field(id, 8, y);
+        set_field(id, 16, w);
+        set_field(id, 24, h);
+        set_field(id, 32, flags);
+        set_field(id, 40, title);
+        set_field(id, 48, menu);
+    }
+
+    int fn x(*args: int id) { ret field(id, 0); }
+    int fn y(*args: int id) { ret field(id, 8); }
+    int fn w(*args: int id) { ret field(id, 16); }
+    int fn h(*args: int id) { ret field(id, 24); }
+    int fn flags(*args: int id) { ret field(id, 32); }
+    int fn title(*args: int id) { ret field(id, 40); }
+    int fn menu(*args: int id) { ret field(id, 48); }
+
+    void fn setxy(*args: int id, int nx, int ny) {
+        set_field(id, 0, nx);
+        set_field(id, 8, ny);
+    }
+
+    void fn client(*args: int id, undefined long px, undefined long py,
+                   undefined long pw, undefined long ph) {
+        int var top = 28;
+        if(flags(id) & X8_WF_MENU) top = 49;
+        int var cx = x(id) + 3;
+        int var cy = y(id) + top;
+        int var cw = w(id) - 6;
+        int var ch = h(id) - top - 3;
+        if(cw < 0) cw = 0;
+        if(ch < 0) ch = 0;
+        sys:pokeq(px, cx);
+        sys:pokeq(py, cy);
+        sys:pokeq(pw, cw);
+        sys:pokeq(ph, ch);
+    }
+
+    void fn draw_close_box(*args: int bx, int by, int focused) {
+        int var f = face();
+        if(focused) f = white();
+        x8:fill(bx, by, 14, 14, black());
+        x8:fill(bx + 1, by + 1, 12, 12, f);
+        x8:vline(bx + 1, by + 1, 12, white());
+        x8:hline(bx + 1, by + 1, 12, white());
+        x8:vline(bx + 12, by + 2, 11, dark());
+        x8:hline(bx + 2, by + 12, 11, dark());
+        x8:line(bx + 4, by + 4, bx + 9, by + 9, black());
+        x8:line(bx + 9, by + 4, bx + 4, by + 9, black());
+    }
+
+    void fn draw(*args: int id, int focused) {
+        int var wx = x(id);
+        int var wy = y(id);
+        int var ww = w(id);
+        int var wh = h(id);
+        int var cx = 0;
+        int var cy = 0;
+        int var cw = 0;
+        int var ch = 0;
+        client(id, &cx, &cy, &cw, &ch);
+
+        x8:fill(wx, wy, ww, wh, face());
+        x8:border(wx, wy, ww, wh, black());
+        x8:hline(wx + 1, wy + 1, ww - 2, white());
+        x8:vline(wx + 1, wy + 1, wh - 2, white());
+        x8:vline(wx + ww - 2, wy + 1, wh - 2, dark());
+        x8:hline(wx + 1, wy + wh - 2, ww - 2, dark());
+
+        int var bar = dark();
+        int var bar_text = face();
+        if(focused) { bar = blue(); bar_text = white(); }
+        x8:fill(wx + 3, wy + 3, ww - 6, 22, bar);
+        x8:text(wx + 26, wy + 7, title(id), bar_text, bar);
+        if(flags(id) & X8_WF_CLOSE) draw_close_box(wx + 6, wy + 6, focused);
+
+        if(flags(id) & X8_WF_MENU) {
+            x8:fill(wx + 3, wy + 26, ww - 6, 20, white());
+            x8:text(wx + 9, wy + 30, menu(id), black(), white());
+            x8:hline(wx + 3, wy + 46, ww - 6, shadow());
+        }
+
+        x8:fill(cx, cy, cw, ch, white());
+        x8:border(cx, cy, cw, ch, dark());
+    }
+
+    int fn hit(*args: int id, int mx, int my) {
+        int var wx = x(id);
+        int var wy = y(id);
+        int var ww = w(id);
+        int var wh = h(id);
+        if(x8:inside(mx, my, wx, wy, ww, wh) == 0) ret X8_HIT_NONE;
+        if((flags(id) & X8_WF_CLOSE) &&
+           x8:inside(mx, my, wx + 6, wy + 6, 14, 14))
+            ret X8_HIT_CLOSE;
+        if(x8:inside(mx, my, wx + 3, wy + 3, ww - 6, 22))
+            ret X8_HIT_TITLE;
+        int var cx = 0;
+        int var cy = 0;
+        int var cw = 0;
+        int var ch = 0;
+        client(id, &cx, &cy, &cw, &ch);
+        if(x8:inside(mx, my, cx, cy, cw, ch)) ret X8_HIT_CLIENT;
+        ret X8_HIT_FRAME;
+    }
+
+    void fn outline_erase(*args: none) {
+        if(sys:peekq(X8W_OUTLINE + 8) == 0) ret;
+        int var n = sys:peekq(X8W_OUTLINE);
+        int var i = 0;
+        while(i < n) {
+            int var p = X8W_OUTLINE + 16 + i * 12;
+            sys:gfx_pixel(sys:peekq(p), sys:peekq(p + 8), sys:peekq(p + 16));
+            i++;
+        }
+        sys:pokeq(X8W_OUTLINE, 0);
+        sys:pokeq(X8W_OUTLINE + 8, 0);
+    }
+
+    void fn outline_add(*args: int px, int py) {
+        int var n = sys:peekq(X8W_OUTLINE);
+        if(n >= X8W_OUTLINE_MAX) ret;
+        int var p = X8W_OUTLINE + 16 + n * 12;
+        sys:pokeq(p, px);
+        sys:pokeq(p + 8, py);
+        sys:pokeq(p + 16, sys:gfx_getpixel(px, py));
+        sys:pokeq(X8W_OUTLINE, n + 1);
+        sys:gfx_pixel(px, py, white());
+    }
+
+    void fn outline_draw(*args: int px, int py, int pw, int ph) {
+        outline_erase();
+        if(pw <= 0 || ph <= 0) ret;
+        int var x0 = px;
+        while(x0 < px + pw) {
+            outline_add(x0, py);
+            outline_add(x0, py + ph - 1);
+            x0++;
+        }
+        int var y0 = py + 1;
+        while(y0 < py + ph - 1) {
+            outline_add(px, y0);
+            outline_add(px + pw - 1, y0);
+            y0++;
+        }
+        sys:pokeq(X8W_OUTLINE + 8, 1);
+    }
+
+    void fn drag_init(*args: none) {
+        outline_erase();
+        sys:pokeq(X8W_DRAG, 0);
+        sys:pokeq(X8W_DRAG + 8, 0);
+        sys:pokeq(X8W_DRAG + 16, 0);
+        sys:pokeq(X8W_DRAG + 24, 0);
+        sys:pokeq(X8W_DRAG + 32, 0);
+        sys:pokeq(X8W_DRAG + 40, 0);
+        sys:pokeq(X8W_DRAG + 48, 0);
+    }
+
+    int fn drag(*args: int id, int mx, int my, int buttons, int hit) {
+        int var active = sys:peekq(X8W_DRAG);
+        int var dragging = sys:peekq(X8W_DRAG + 8);
+        if((buttons & 1) == 0) {
+            if(active && dragging) {
+                outline_erase();
+                setxy(id, sys:peekq(X8W_DRAG + 32),
+                         sys:peekq(X8W_DRAG + 40));
+                sys:pokeq(X8W_DRAG, 0);
+                sys:pokeq(X8W_DRAG + 8, 0);
+                ret 1;
+            }
+            sys:pokeq(X8W_DRAG, 0);
+            sys:pokeq(X8W_DRAG + 8, 0);
+            ret 0;
+        }
+
+        if(active == 0) {
+            if(hit != X8_HIT_TITLE) ret 0;
+            sys:pokeq(X8W_DRAG, 1);
+            sys:pokeq(X8W_DRAG + 8, 1);
+            sys:pokeq(X8W_DRAG + 16, mx - x(id));
+            sys:pokeq(X8W_DRAG + 24, my - y(id));
+            sys:pokeq(X8W_DRAG + 32, x(id));
+            sys:pokeq(X8W_DRAG + 40, y(id));
+            sys:pokeq(X8W_DRAG + 48, id);
+            outline_draw(x(id), y(id), w(id), h(id));
+            ret 2;
+        }
+
+        int var nx = mx - sys:peekq(X8W_DRAG + 16);
+        int var ny = my - sys:peekq(X8W_DRAG + 24);
+        int var sw = sys:gfx_width();
+        int var sh = sys:gfx_height();
+        if(nx < 0) nx = 0;
+        if(ny < 24) ny = 24;
+        if(nx + w(id) > sw) nx = sw - w(id);
+        if(ny + h(id) > sh - 28) ny = sh - 28 - h(id);
+        if(nx < 0) nx = 0;
+        if(ny < 24) ny = 24;
+
+        if(nx != sys:peekq(X8W_DRAG + 32) ||
+           ny != sys:peekq(X8W_DRAG + 40)) {
+            sys:pokeq(X8W_DRAG + 32, nx);
+            sys:pokeq(X8W_DRAG + 40, ny);
+            outline_draw(nx, ny, w(id), h(id));
+        }
+        ret 2;
+    }
+
+    void fn desktop_restore_rect(*args: int px, int py, int pw, int ph) {
+        int var sw = sys:gfx_width();
+        int var sh = sys:gfx_height();
+        int var top = 24;
+        int var bottom = sh - 28;
+        int var x0 = px;
+        int var y0 = py;
+        int var x1 = px + pw;
+        int var y1 = py + ph;
+        if(x0 < 0) x0 = 0;
+        if(y0 < top) y0 = top;
+        if(x1 > sw) x1 = sw;
+        if(y1 > bottom) y1 = bottom;
+        if(x1 <= x0 || y1 <= y0) ret;
+
+        int var a = x8:color(10, 58, 96);
+        int var b = x8:color(14, 74, 118);
+        int var cell = 24;
+        int var row = (y0 / cell) * cell;
+        while(row < y1) {
+            int var cy0 = row;
+            int var cy1 = row + cell;
+            if(cy0 < y0) cy0 = y0;
+            if(cy1 > y1) cy1 = y1;
+            int var col = (x0 / cell) * cell;
+            while(col < x1) {
+                int var cx0 = col;
+                int var cx1 = col + cell;
+                if(cx0 < x0) cx0 = x0;
+                if(cx1 > x1) cx1 = x1;
+                if(cx1 > cx0 && cy1 > cy0) {
+                    int var odd = ((row / cell) + (col / cell)) & 1;
+                    if(odd) x8:fill(cx0, cy0, cx1 - cx0, cy1 - cy0, b);
+                    else x8:fill(cx0, cy0, cx1 - cx0, cy1 - cy0, a);
+                }
+                col += cell;
+            }
+            row += cell;
+        }
+    }
+
+    void fn desktop_fill(*args: none) {
+        desktop_restore_rect(0, 24, sys:gfx_width(), sys:gfx_height() - 52);
+        x8:fill(0, 0, sys:gfx_width(), 24, white());
+        x8:hline(0, 23, sys:gfx_width(), black());
+    }
+
+    void fn desktop_background(*args: none) {
+        x8shell:draw(-1, 0);
+    }
+
+    void fn button(*args: int bx, int by, int bw, int bh, char* label, int pressed) {
+        int var ox = 0;
+        int var oy = 0;
+        if(pressed) { ox = 1; oy = 1; }
+        x8:fill(bx, by, bw, bh, black());
+        x8:fill(bx + 1, by + 1, bw - 2, bh - 2, face());
+        x8:hline(bx + 2 + ox, by + 2 + oy, bw - 4, white());
+        x8:vline(bx + 2 + ox, by + 2 + oy, bh - 4, white());
+        x8:vline(bx + bw - 3 + ox, by + 3 + oy, bh - 5, dark());
+        x8:hline(bx + 3 + ox, by + bh - 3 + oy, bw - 5, dark());
+        x8:text_center(bx + 2 + ox, by + (bh - 16) / 2 + oy, bw - 4,
+                       label, black(), face());
+    }
+
+    int fn button_hit(*args: int bx, int by, int bw, int bh, int mx, int my) {
+        ret x8:inside(mx, my, bx, by, bw, bh);
+    }
+
+    void fn status_bar(*args: int sy, int sh, char* message) {
+        x8:fill(0, sy, sys:gfx_width(), sh, white());
+        x8:hline(0, sy, sys:gfx_width(), black());
+        x8:hline(0, sy + sh - 1, sys:gfx_width(), shadow());
+        x8:text(8, sy + (sh - 16) / 2, message, black(), white());
+    }
+
+    void fn checker(*args: int cx, int cy, int cw, int ch, int cell) {
+        if(cell <= 0) ret;
+        int var a = x8:color(10, 58, 96);
+        int var b = x8:color(14, 74, 118);
+        int var row = 0;
+        while(row < ch) {
+            int var col = 0;
+            while(col < cw) {
+                int var cwid = cell;
+                int var chei = cell;
+                if(col + cell > cw) cwid = cw - col;
+                if(row + cell > ch) chei = ch - row;
+                int var odd = ((row / cell) + (col / cell)) & 1;
+                if(odd) x8:fill(cx + col, cy + row, cwid, chei, b);
+                else x8:fill(cx + col, cy + row, cwid, chei, a);
+                col += cell;
+            }
+            row += cell;
+        }
+    }
+}

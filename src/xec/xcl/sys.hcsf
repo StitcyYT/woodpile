@@ -1,0 +1,219 @@
+/// Woodpile XEC ABI wrappers for HCSF/XCL.
+///
+/// HCSF's first argument is passed in RAX and the remaining arguments use
+/// the SysV order (RDI, RSI, RDX, RCX, R8, R9).  By putting the ABI index in
+/// RAX we can jump straight to the kernel's SysV function pointer without
+/// shuffling any registers.
+
+define WP_ABI_BASE 0x800000
+
+define ABI_TTY_CLEAR 0
+define ABI_TTY_PUTC 1
+define ABI_TTY_PUTS 2
+define ABI_TTY_SETCOLOR 3
+define ABI_TTY_SETXY 4
+define ABI_TTY_GETXY 5
+define ABI_TTY_COLS 6
+define ABI_TTY_ROWS 7
+define ABI_TTY_SETCELL 8
+define ABI_TTY_CLEARLINE 9
+define ABI_TTY_FLUSH 10
+define ABI_TTY_SCROLL 11
+define ABI_FS_READ 12
+define ABI_FS_LIST 13
+define ABI_FS_REMOVE 14
+define ABI_FS_WRITE 15
+define ABI_FS_ISDIR 16
+define ABI_XEC_RUN 17
+define ABI_SERIAL_PUTS 18
+define ABI_SERIAL_PUTHEX 19
+define ABI_TIME_SLEEP 20
+define ABI_TIME_TICKS 21
+define ABI_TIME_CPU 22
+define ABI_TIME_UPTIME 23
+define ABI_KBD_GETLINE 24
+define ABI_KBD_GETC 25
+define ABI_AUDIO_PROBE 26
+define ABI_AUDIO_PLAY 27
+define ABI_GFX_ENTER 28
+define ABI_GFX_LEAVE 29
+define ABI_GFX_WIDTH 30
+define ABI_GFX_HEIGHT 31
+define ABI_GFX_RGB 32
+define ABI_GFX_CLEAR 33
+define ABI_GFX_PIXEL 34
+define ABI_GFX_GETPIXEL 35
+define ABI_GFX_RECT 36
+define ABI_GFX_TEXT 37
+define ABI_MOUSE_STATE 38
+define ABI_KBD_SCANCODE 39
+define ABI_TTY_CAPTURE_SET 40
+define ABI_TTY_CAPTURE_LEN 41
+define ABI_PANIC_TRIGGER 42
+
+namespace sys {
+    /// Call ABI[index] with up to five pointer/integer arguments.
+    int fn abi0(*args: int index) {
+        __asm__("mov r10, rax\nmov r11, 0x800000\nshl r10, 3\nadd r10, r11\ncall qword ptr [r10]");
+    }
+
+    int fn abi1(*args: int index, undefined long a1) {
+        __asm__("mov r10, rax\nmov r11, 0x800000\nshl r10, 3\nadd r10, r11\ncall qword ptr [r10]");
+    }
+
+    int fn abi2(*args: int index, undefined long a1, undefined long a2) {
+        __asm__("mov r10, rax\nmov r11, 0x800000\nshl r10, 3\nadd r10, r11\ncall qword ptr [r10]");
+    }
+
+    int fn abi3(*args: int index, undefined long a1, undefined long a2, undefined long a3) {
+        __asm__("mov r10, rax\nmov r11, 0x800000\nshl r10, 3\nadd r10, r11\ncall qword ptr [r10]");
+    }
+
+    int fn abi4(*args: int index, undefined long a1, undefined long a2, undefined long a3, undefined long a4) {
+        __asm__("mov r10, rax\nmov r11, 0x800000\nshl r10, 3\nadd r10, r11\ncall qword ptr [r10]");
+    }
+
+    int fn abi5(*args: int index, undefined long a1, undefined long a2, undefined long a3, undefined long a4, undefined long a5) {
+        __asm__("mov r10, rax\nmov r11, 0x800000\nshl r10, 3\nadd r10, r11\ncall qword ptr [r10]");
+    }
+
+    /// Raw memory helpers (first arg RAX = address, second RDI = value).
+    void fn pokeb(*args: undefined long addr, undefined long val) {
+        __asm__("mov byte ptr [rax], dil");
+    }
+
+    void fn pokew(*args: undefined long addr, undefined long val) {
+        __asm__("mov word ptr [rax], di");
+    }
+
+    void fn poked(*args: undefined long addr, undefined long val) {
+        __asm__("mov dword ptr [rax], edi");
+    }
+
+    void fn pokeq(*args: undefined long addr, undefined long val) {
+        __asm__("mov qword ptr [rax], rdi");
+    }
+
+    int fn peekq(*args: undefined long addr) {
+        __asm__("mov rax, qword ptr [rax]");
+    }
+
+    int fn peekb(*args: undefined long addr) {
+        __asm__("movzx rax, byte ptr [rax]");
+    }
+
+    int fn peekw(*args: undefined long addr) {
+        __asm__("movzx rax, word ptr [rax]");
+    }
+
+    int fn peekd(*args: undefined long addr) {
+        __asm__("mov eax, dword ptr [rax]");
+    }
+
+    /// iostd-compatible console primitives, now backed by the Woodpile TTY.
+    void fn putchar(*args: int c) {
+        abi1(ABI_TTY_PUTC, c);
+    }
+
+    void fn puts(*args: undefined long s) {
+        abi1(ABI_TTY_PUTS, s);
+    }
+
+    int fn getch(*args: none) {
+        ret abi0(ABI_KBD_GETC);
+    }
+
+    void fn putuint(*args: undefined long v) {
+        if(v >= 10) {
+            putuint(v / 10);
+        }
+        putchar(v % 10 + 48);
+    }
+
+    void fn putdec(*args: int n) {
+        if(n < 0) {
+            putchar(45);
+            putuint(0 - n);
+        } else {
+            putuint(n);
+        }
+    }
+
+    /// Direct ABI names used by the HCSF x8 library.
+    void fn tty_clear(*args: none) { abi0(ABI_TTY_CLEAR); }
+    void fn tty_putc(*args: int c) { abi1(ABI_TTY_PUTC, c); }
+    void fn tty_puts(*args: undefined long s) { abi1(ABI_TTY_PUTS, s); }
+    void fn tty_setcolor(*args: int fg, int bg) { abi2(ABI_TTY_SETCOLOR, fg, bg); }
+    void fn tty_setxy(*args: int col, int row) { abi2(ABI_TTY_SETXY, col, row); }
+    int fn tty_getxy(*args: none) { ret abi0(ABI_TTY_GETXY); }
+    int fn tty_cols(*args: none) { ret abi0(ABI_TTY_COLS); }
+    int fn tty_rows(*args: none) { ret abi0(ABI_TTY_ROWS); }
+    void fn tty_setcell(*args: int col, int row, int ch, int fg, int bg) {
+        abi5(ABI_TTY_SETCELL, col, row, ch, fg, bg);
+    }
+    void fn tty_clearline(*args: int row) { abi1(ABI_TTY_CLEARLINE, row); }
+    void fn tty_flush(*args: none) { abi0(ABI_TTY_FLUSH); }
+    void fn tty_scroll(*args: none) { abi0(ABI_TTY_SCROLL); }
+    void fn tty_capture_set(*args: undefined long buf, int cap) {
+        abi2(ABI_TTY_CAPTURE_SET, buf, cap);
+    }
+    int fn tty_capture_len(*args: none) { ret abi0(ABI_TTY_CAPTURE_LEN); }
+
+    int fn fs_read(*args: undefined long path, undefined long data, int size) {
+        ret abi3(ABI_FS_READ, path, data, size);
+    }
+    int fn fs_write(*args: undefined long path, undefined long data, int size) {
+        ret abi3(ABI_FS_WRITE, path, data, size);
+    }
+    int fn fs_remove(*args: undefined long path) { ret abi1(ABI_FS_REMOVE, path); }
+    int fn fs_list(*args: undefined long dir, undefined long buf, int bufsize) {
+        ret abi3(ABI_FS_LIST, dir, buf, bufsize);
+    }
+    int fn fs_is_dir(*args: undefined long path) { ret abi1(ABI_FS_ISDIR, path); }
+    int fn xec_run(*args: undefined long path, undefined long xargs) {
+        ret abi2(ABI_XEC_RUN, path, xargs);
+    }
+
+    void fn serial_puts(*args: undefined long s) { abi1(ABI_SERIAL_PUTS, s); }
+    void fn serial_puthex(*args: undefined long v) { abi1(ABI_SERIAL_PUTHEX, v); }
+
+    void fn sleep(*args: int ms) { abi1(ABI_TIME_SLEEP, ms); }
+    int fn ticks(*args: none) { ret abi0(ABI_TIME_TICKS); }
+    int fn cpu_usage(*args: none) { ret abi0(ABI_TIME_CPU); }
+    int fn uptime_ms(*args: none) { ret abi0(ABI_TIME_UPTIME); }
+
+    int fn kbd_getline(*args: undefined long buf, int max) {
+        ret abi2(ABI_KBD_GETLINE, buf, max);
+    }
+    int fn kbd_getc(*args: none) { ret abi0(ABI_KBD_GETC); }
+    int fn kbd_scancode(*args: none) { ret abi0(ABI_KBD_SCANCODE); }
+
+    int fn audio_probe(*args: none) { ret abi0(ABI_AUDIO_PROBE); }
+    int fn audio_play(*args: int backend, undefined long pcm, int frames,
+                      int rate, int channels) {
+        ret abi5(ABI_AUDIO_PLAY, backend, pcm, frames, rate, channels);
+    }
+
+    void fn panic_trigger(*args: int level) { abi1(ABI_PANIC_TRIGGER, level); }
+
+    void fn gfx_enter(*args: none) { abi0(ABI_GFX_ENTER); }
+    void fn gfx_leave(*args: none) { abi0(ABI_GFX_LEAVE); }
+    int fn gfx_width(*args: none) { ret abi0(ABI_GFX_WIDTH); }
+    int fn gfx_height(*args: none) { ret abi0(ABI_GFX_HEIGHT); }
+    int fn gfx_rgb(*args: int r, int g, int b) { ret abi3(ABI_GFX_RGB, r, g, b); }
+    void fn gfx_clear(*args: int color) { abi1(ABI_GFX_CLEAR, color); }
+    void fn gfx_pixel(*args: int x, int y, int color) {
+        abi3(ABI_GFX_PIXEL, x, y, color);
+    }
+    int fn gfx_getpixel(*args: int x, int y) { ret abi2(ABI_GFX_GETPIXEL, x, y); }
+    void fn gfx_rect(*args: int x, int y, int w, int h, int color) {
+        /// index + five SysV arguments: fb_rect(x, y, w, h, color).
+        abi5(ABI_GFX_RECT, x, y, w, h, color);
+    }
+    void fn gfx_text(*args: int x, int y, undefined long s, int fg, int bg) {
+        abi5(ABI_GFX_TEXT, x, y, s, fg, bg);
+    }
+    void fn mouse_state(*args: undefined long x, undefined long y, undefined long buttons) {
+        abi3(ABI_MOUSE_STATE, x, y, buttons);
+    }
+}

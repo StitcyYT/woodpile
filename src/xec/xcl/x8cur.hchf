@@ -1,0 +1,19 @@
+/// HCSF/XCL port of x8_cursor.h - faithful CUR/ANI cursor declarations.
+
+define X8_CURSOR_MAX_W 32
+define X8_CURSOR_MAX_H 32
+define X8_CURSOR_MAX_FRAMES 24
+define X8_CURSOR_PIXELS 1024
+
+namespace x8cur {
+    int fn load(*args: int cur, char* path);
+    void fn reset(*args: int cur);
+    void fn set_frame(*args: int cur, int frame);
+    void fn animate(*args: int cur, int now_ms);
+    void fn draw(*args: int cur, int x, int y);
+    void fn image_draw(*args: int img, int x, int y, int scale);
+    void fn hide(*args: none);
+    int fn hot_x(*args: int cur);
+    int fn hot_y(*args: int cur);
+    int fn frames(*args: int cur);
+}
